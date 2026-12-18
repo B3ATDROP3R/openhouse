@@ -18,6 +18,20 @@ All of the tracking is in a C++ library (`liblh`), separate from the SteamVR dri
 - `lhviz` is a 3D viewer that runs its own tracking without SteamVR.
 - `openhouse-viewer` shows the running driver's status and log in a window.
 
+### Checking IMU data without optical tracking
+
+With SteamVR closed, run `lhcapture baseline --imu-test --seconds 30` with the base stations on.
+Turn the stations off, wait for the lasers to stop, then run
+`lhcapture dark --imu-test --seconds 30`. Leave the trackers still for the first five seconds,
+tilt each one, hold briefly and return it to rest. Restore the stations when done.
+
+The flag accepts recordings without light and saves `imu.csv` alongside the raw capture.
+It does not control power. Check the per-device optical totals in `session.json` to verify darkness.
+Group rows by serial. Use differences in `device_s` for integration, since samples can arrive in
+batches at the host (`host_s`, monotonic seconds). The accelerometer (m/s²) and gyro (rad/s)
+are uncalibrated device-frame values. A nonzero `saturated` mask indicates clipped components.
+The last two columns count light pulses and LH2 words received so far on that device.
+
 ## Building
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

@@ -97,6 +97,7 @@ struct Counters : lh::InputSinkBase {
   mutable std::mutex mutex;
   std::map<lh::DeviceId, Device> devices;
   lhcap::SyncMonitor sync;
+  std::ofstream imuCsv;
   void OnDeviceAttached(const lh::DeviceId& id, const std::string& json) override {
     std::lock_guard lock(mutex);
     auto& d = devices[id]; d.attached = true;
@@ -108,8 +109,15 @@ struct Counters : lh::InputSinkBase {
   void OnClockOffset(const lh::DeviceId& id, double offset) override {
     std::lock_guard lock(mutex); devices[id].offset = offset;
   }
-  void OnImu(const lh::DeviceId& id, const lh::ImuSample&) override {
-    std::lock_guard lock(mutex); ++devices[id].imu;
+  void OnImu(const lh::DeviceId& id, const lh::ImuSample& sample) override {
+    std::lock_guard lock(mutex);
+    auto& d = devices[id];
+    ++d.imu;
+    if (!imuCsv.is_open()) return;
+    imuCsv << Now() << ',' << sample.time << ',' << std::quoted(id, '"', '"');
+    for (double v : sample.accel) imuCsv << ',' << v;
+    for (double v : sample.gyro) imuCsv << ',' << v;
+    imuCsv << ',' << sample.saturated << ',' << d.pulses << ',' << d.lh2 << '\n';
   }
   void OnLightPulse(const lh::DeviceId& id, const lh::LightPulse& p) override {
     { std::lock_guard lock(mutex); ++devices[id].pulses; }
@@ -198,7 +206,9 @@ const std::vector<ModePhase> kLh2Phases = {
 };
 
 int Usage() {
-  std::cout << "usage: lhcapture [OUTPUT_DIRECTORY] [--seconds N]\n"
+  std::cout << "usage: lhcapture [OUTPUT_DIRECTORY] [--seconds N] [--imu-test]\n"
+               "       --imu-test saves imu.csv with raw acceleration (m/s^2), gyro (rad/s) and cumulative\n"
+               "                  optical counts. No light required. Does not change base station power.\n"
                "       lhcapture --check [CAPTURE.lhraw] live (or recorded) sync-flash layout, records nothing\n"
                "       lhcapture OUTPUT_DIRECTORY --scenario NAME [--config TEXT]\n"
                "                                         guided ~2 min recording with timed phases\n\n"
@@ -220,7 +230,7 @@ int Usage() {
 int Run(int argc, char** argv) {
   fs::path output;
   double seconds = 0;
-  bool check = false, modeTest = false, lh2 = false;
+  bool imuTest = false, check = false, modeTest = false, lh2 = false;
   std::string scenario, config;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -232,6 +242,7 @@ int Run(int argc, char** argv) {
       if (end == argv[i] || *end || !std::isfinite(seconds) || seconds < 0)
         throw std::runtime_error("invalid duration");
     } else if (arg == "--check") check = true;
+    else if (arg == "--imu-test") imuTest = true;
     else if (arg == "--mode-test") modeTest = true;
     else if (arg == "--lh2") modeTest = lh2 = true;
     else if (arg == "--scenario" || arg == "--config") {
@@ -240,6 +251,8 @@ int Run(int argc, char** argv) {
     } else if (!arg.empty() && arg[0] != '-' && output.empty()) output = arg;
     else throw std::runtime_error("unknown argument: " + arg);
   }
+  if (imuTest && (check || modeTest || !scenario.empty()))
+    throw std::runtime_error("--imu-test requires a standalone recording");
   if (check && !output.empty()) {  // offline: --check CAPTURE.lhraw
     Counters counters;
     lh::usb::ReportDecoder decoder(&counters);
@@ -314,6 +327,13 @@ int Run(int argc, char** argv) {
   };
   Counters counters;
   lh::usb::UsbTransportOptions options;
+  if (imuTest) {
+    session["imu_csv"] = "imu.csv";
+    counters.imuCsv.open(path / "imu.csv");
+    if (!counters.imuCsv) throw std::runtime_error("cannot create imu.csv");
+    counters.imuCsv << std::setprecision(15)
+                    << "host_s,device_s,serial,ax,ay,az,gx,gy,gz,saturated,light_pulses,lh2_words\n";
+  }
   options.capturePath = lh::platform::PathUtf8(path / "input.lhraw");
   lh::usb::UsbTransport transport(&counters, options);
   std::cout << "Recording to " << path << "\nOpening devices..." << std::endl;
@@ -421,6 +441,10 @@ int Run(int argc, char** argv) {
   mark("capture_stop");
   transport.Stop();  // joins USB thread and flushes/closes the raw file
   healthy = healthy && transport.CaptureHealthy();
+  if (imuTest) {
+    counters.imuCsv.close();
+    healthy = healthy && !counters.imuCsv.fail();
+  }
   counters.SaveConfigs(path / "device-configs");
   session["devices"] = counters.Snapshot();
   session["sync_reports"] = syncLog;
@@ -439,9 +463,11 @@ int Run(int argc, char** argv) {
   if (!healthy) session["error"] = "raw capture write/flush failed; file may be incomplete";
   Save(path / "session.json", session);
   std::cout << (healthy ? "Saved: " : "CAPTURE FAILED: ") << path << '\n';
-  if (!hasImu || !hasLight) std::cerr << "Warning: missing IMU or " << (lh2 ? "LH2" : "LH1") << " light input; keep this session but check that the controller/bases were on.\n";
+  if (imuTest && !hasImu) std::cerr << "Warning: no IMU samples recorded.\n";
+  if (!imuTest && (!hasImu || !hasLight))
+    std::cerr << "Warning: missing IMU or " << (lh2 ? "LH2" : "LH1") << " light input; keep this session but check that the controller/bases were on.\n";
   if (!healthy) throw std::runtime_error("capture write/flush failure");
-  return hasImu && hasLight ? 0 : 1;
+  return hasImu && (imuTest || hasLight) ? 0 : 1;
 }
 }  // namespace
 
