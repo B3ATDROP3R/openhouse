@@ -95,6 +95,7 @@ void Comparison::Draw(bool replay) {
   Label(26,21,26,white,"Orientation");
   Label(210,27,16,gray,replay ? "REPLAY" : "LIVE");
   if (display.x > 710) Label(310,27,16,gray,motionBias ? "Motion bias" : adaptive ? "Auto gyro bias" : "Fixed gyro bias");
+  if (adaptiveAccel && display.x > 850) Label(490,27,16,cyan,"Adaptive accel");
   ImGui::SetCursorPos({std::max(300.f,display.x-198),16});
   ImGui::PushFont(nullptr,17);
   bool reset = ImGui::Button("Realign all",{162,36});

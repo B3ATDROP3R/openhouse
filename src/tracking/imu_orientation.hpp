@@ -20,7 +20,7 @@ class ImuOrientation {
   bool Learning() const { return learning_; }
 
   void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr,
-           bool motionBias = false) {
+           bool motionBias = false, bool adaptiveAccel = false) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     // Accel clipping invalidates gravity and rest detection, but a valid gyro
     // still carries the entire rotation through a high-acceleration swing.
@@ -61,8 +61,10 @@ class ImuOrientation {
       ObserveMotion(a, rate, dt, accelClipped);
       rate -= motionBias_;
     }
-    // Correct only tilt. Suppress accelerometer feedback during fast motion.
-    if (!accelClipped && gravityError < 0.35 && rate.norm() < 0.5)
+    // Correct only tilt. The default path uses a hard angular speed limit.
+    if (adaptiveAccel)
+      rate += TiltCorrection(a, rate, dt, accelClipped);
+    else if (!accelClipped && gravityError < 0.35 && rate.norm() < 0.5)
       rate += 0.8 * a.normalized().cross(attitude.conjugate() * Vec::UnitY());
     const double speed = rate.norm();
     if (speed > 1e-10)
@@ -70,6 +72,31 @@ class ImuOrientation {
   }
 
  private:
+  // Filter in the local Y-up frame so rotating the sensor alone does not
+  // look like linear acceleration. Track short bursts separately from the
+  // slower gravity estimate (time constants in seconds).
+  Vec up_ = 9.81 * Vec::UnitY();
+  double accelPower_ = 0;
+
+  Vec TiltCorrection(const Vec& a, const Vec& rate, double dt, bool clipped) {
+    if (clipped || dt > 0.025) {
+      up_ = 9.81 * Vec::UnitY();
+      accelPower_ = 1;
+      return Vec::Zero();
+    }
+    Vec world = attitude * a;
+    world += (0.5 * dt) * (attitude * rate).cross(world);
+    up_ += (dt / (1.0 + dt)) * (world - up_);
+    accelPower_ += (dt / (0.15 + dt)) * ((world - up_).squaredNorm() - accelPower_);
+
+    const double error = up_.norm() - 9.81;
+    if (std::abs(error) > 1.5 || accelPower_ > 16 || up_.y() < 0) return Vec::Zero();
+    // Half weight at 0.5 m/s² RMS variation or gravity magnitude error.
+    const double weight = 1 / (1 + (accelPower_ + error * error) / 0.25);
+    const Vec tilt = up_.normalized().cross(Vec::UnitY());
+    return (0.25 * weight) * (attitude.conjugate() * tilt);
+  }
+
   // Temporary bias in calibrated body axes (rad/s). Smooth acceleration
   // in world space and average the matching rotations over the same window
   // so the tilt residual maps back to the axes that produced it.

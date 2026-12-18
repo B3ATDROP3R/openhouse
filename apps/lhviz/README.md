@@ -52,6 +52,20 @@ updates. The extra CSV columns `motion_x`, `motion_y`, `motion_z` give the
 bias subtracted after gyro calibration in rad/s. The regular bias columns
 remain in raw sensor axes. This option is incompatible with `--fixed-bias`.
 
+## Adaptive accelerometer weighting
+
+Try `--adaptive-accel` with a live session or replay. This replaces the
+low-speed tilt correction and leaves gyro bias estimation unchanged.
+For an isolated comparison, replay the same capture with the same gyro
+profile, toggling only this option. Leave `--motion-bias` off for both runs.
+
+The estimator averages acceleration in a Y-up frame with a one-second time
+constant. Short-term variation and departure from gravity reduce its weight.
+Large disturbances suspend tilt feedback. Clipping or intervals over 25 ms
+also clear the acceleration history. The gyro still drives rotation at full
+sample rate. Sustained acceleration can still resemble tilt, and gravity
+cannot correct heading. No optical pose enters this filter.
+
 ## Lighthouse alignment
 
 With light, the viewer waits eight seconds for the reference to settle and

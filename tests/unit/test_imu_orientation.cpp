@@ -209,4 +209,35 @@ TEST(ImuOrientation, MotionBiasCannotObserveLevelYawAndIgnoresClippedAccel) {
   EXPECT_TRUE(f.ready);
   EXPECT_TRUE(f.MotionBias().isZero(1e-10));
 }
+
+TEST(ImuOrientation, AdaptiveAccelRejectsBriefLateralAccelerationNearOneG) {
+  lh::ImuOrientation baseline, filtered;
+  for (int i = 0; i <= 1050; ++i) {
+    auto s = Sample(i * 0.004);
+    if (i > 1000) s.accel[0] = 2;
+    baseline.Add(s);
+    filtered.Add(s, true, nullptr, false, true);
+  }
+  EXPECT_GT(baseline.attitude.angularDistance(Q::Identity()), 0.02);
+  EXPECT_LT(filtered.attitude.angularDistance(Q::Identity()), 0.002);
+  for (int i = 1051; i <= 5000; ++i)
+    filtered.Add(Sample(i * 0.004), true, nullptr, false, true);
+  EXPECT_LT(filtered.attitude.angularDistance(Q::Identity()), 0.001);
+}
+
+TEST(ImuOrientation, AdaptiveAccelRecoversTiltAndPreservesYawThroughClipping) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1000; ++i) f.Add(Sample(i * 0.004), true, nullptr, false, true);
+  f.attitude = Q(Eigen::AngleAxisd(0.1, V::UnitX()));
+  for (int i = 1001; i <= 5000; ++i) f.Add(Sample(i * 0.004), true, nullptr, false, true);
+  EXPECT_LT(f.attitude.angularDistance(Q::Identity()), 0.002);
+  const Q start = f.attitude;
+  for (int i = 5001; i <= 5251; ++i) {
+    auto s = Sample(i * 0.004, i <= 5250 ? 1 : 0);
+    s.saturated = 1;
+    s.accel[0] = 80;
+    f.Add(s, true, nullptr, false, true);
+  }
+  EXPECT_NEAR(f.attitude.angularDistance(start), 1, 1e-8);
+}
 }  // namespace

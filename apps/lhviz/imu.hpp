@@ -46,9 +46,9 @@ struct Track {
   }
 
   void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true,
-           bool motionBias = false) {
+           bool motionBias = false, bool adaptiveAccel = false) {
     received = Clock::now();
-    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias);
+    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias, adaptiveAccel);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -104,7 +104,7 @@ struct Comparison {
   std::map<std::string, GyroProfile> calibration;
   std::ofstream csv;
   size_t rows = 0;
-  bool adaptive = true, motionBias = false;
+  bool adaptive = true, motionBias = false, adaptiveAccel = false;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
     std::lock_guard lock(mutex);
@@ -117,7 +117,7 @@ struct Comparison {
         t.delaySeconds = profile->second.delaySeconds;
       }
     }
-    t.Add(s, ref, adaptive, motionBias);
+    t.Add(s, ref, adaptive, motionBias, adaptiveAccel);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
     t.nextLog = s.time + 0.019;
     const Q& q = t.filter.attitude;

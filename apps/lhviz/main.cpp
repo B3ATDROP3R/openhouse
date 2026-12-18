@@ -178,7 +178,7 @@ ImVec4 RssiColor(int rssi) {
 
 int main(int argc, char** argv) {
   lh::SessionOptions options;
-  bool imuMode = false, fixedBias = false, motionBias = false;
+  bool imuMode = false, fixedBias = false, motionBias = false, adaptiveAccel = false;
   std::string imuLog, gyroFile;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
   double screenshotAfter = 0;
@@ -190,6 +190,7 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--replay") options.replayPath = next();
+    else if (a == "--adaptive-accel") imuMode = adaptiveAccel = true;
     else if (a == "--motion-bias") imuMode = motionBias = true;
     else if (a == "--fixed-bias") imuMode = fixedBias = true;
     else if (a == "--gyro-profile") { imuMode = true; gyroFile = next(); }
@@ -203,7 +204,7 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--imu] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--adaptive-accel] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
              "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
@@ -221,6 +222,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "--motion-bias and --fixed-bias are mutually exclusive\n");
     return 2;
   }
+  comparison.adaptiveAccel = adaptiveAccel;
   comparison.motionBias = motionBias;
   comparison.adaptive = !fixedBias;
   if (!gyroFile.empty()) {
