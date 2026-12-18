@@ -44,3 +44,24 @@ The position recorder keeps the original columns and appends a second prediction
 * `heading` and `heading_source` describe the revised model. The original `quest` and `planted` fields still describe the baseline. `locked` describes the revised foot lock. Headset space resets clear predictions and alignment. The mounted tracker fit estimates yaw, translation and mounting offset from paired positions and tracker rotations, requiring sufficient motion and a low fit residual. `mount_error_m` is the discrepancy in metres before updating the fit. The fit can restart on sustained disagreement. Only the yaw at the start of a prediction window guides that window. Without a usable fit the recorder can learn yaw from correlated hip and headset motion. This does not change WiVRn or game playspace settings.
 
 Run `python3 -m unittest discover -s tools -p 'test_*.py'` from the checkout. Use the same serial configuration, motion file and headset trace for repeatable replays. The original and revised positions can be compared using `tools/position_report.py`. A low replay error is not evidence of sustained accuracy during a blackout. For real outages compare the first returning reference separately, accounting for optical settling.
+
+### Native-rate contact replay
+
+This offline experiment needs a completed capture with three body trackers, a separately configured headset tracker, a Quest trace and the matching estimates CSV. It leaves the driver and the armed recording settings alone. Run the following from the checkout with an existing CMake build configured for USB and tools. Choose new output paths and the same IMU calibration JSON used for capture. Use a dash in place of the profiles file if the recording used no profiles.
+
+```sh
+umask 077
+cmake --build build --target imu_samples
+build/imu_samples "$capture" "$profiles" "$hip" "$foot_a" "$foot_b" > "$samples"
+python3 tools/replay_contacts.py "$config" "$capture.motion.csv" "$capture.motion.csv.estimates.csv" "$samples" "$new_directory" --start "$start" --end "$end"
+```
+
+The configuration contains `tundras` (three serials) and `headset_tracker`. Times are elapsed seconds from the first motion row. Pick a scoring interval within a single Quest reference epoch. The earlier prefix must include standing calibration, some rotational foot motion for pivot fitting, and enough paired headset motion after the last reset for yaw calibration. If the foot contact fit is poorly conditioned, its pivot is null and the model uses a stationary lock. The capture decoder emits host and device time, readiness, independent attitude, corrected acceleration and spin per serial. The replay checks matching device timestamps, orientations and accelerations before integrating the intermediate samples.
+
+The private output directory contains three files.
+
+* `profile.json` records effective tracker heights, stance width, estimated leg geometry, foot mount orientations and contact offsets. These are tracker-space estimates, not anatomical measurements. A single rolling pivot per foot approximates ground contact. Heel and toe are not independently identified.
+* `predictions.csv` uses the baseline window starts. The target's optical position after the anchor is reserved for scoring. The `bridge`, `body` and `contact` columns test native-rate integration, personalized geometry and foot contact with no subsequent body tracker optical fixes. The Quest is still available. The `partial` variant can additionally use trustworthy simultaneous optical observations from other body trackers. A peer correction is limited in speed. A static foot should not follow a moving hip.
+* `outages.csv` reanchors at the last visible sample before a real gap, scoring only the first returning pose for outages longer than 100 ms and up to three seconds with usable IMU data. Reacquisition may still be settling. The output provides no measurement of the unseen path.
+
+To compare methods, compute the Euclidean distance from each XYZ triplet to `lh` in metres on identical timestamps with a valid reference. Inspect moving and resting frames separately. The observed solver reference also uses IMU data. The model does not measure pressure or estimate a separate knee sensor pose.
