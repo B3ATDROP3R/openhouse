@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from position_compare import Comparison, Sample, np, norm, Alignment
+from body_prediction import Heading, HeadMount
 
 
 def lines(stream):
@@ -47,6 +48,8 @@ class Head:
             if (epoch != self.epoch or self.last is None or stamp-self.last[0] > .25
                     or norm(point-self.last[1]) > .25):
                 comparison.align = Alignment()
+                comparison.heading = Heading()
+                comparison.mount = HeadMount()
                 comparison.models.clear()
                 self.epoch = epoch
                 self.first = point
@@ -60,9 +63,9 @@ class Head:
         return self.last[1] if self.last and 0 <= t-self.last[0] < .05 else None
 
 
-def run(motion, quest, output, ids, live=False, probe=None):
+def run(motion, quest, output, ids, live=False, probe=None, headset=None):
     with motion.open() as src, output.open('x') as dst:
-        comp = Comparison(ids, dst)
+        comp = Comparison(ids, dst, headset)
         head = Head(quest)
         frame, stamp = {}, None
         last = time.monotonic()
@@ -103,11 +106,12 @@ def main():
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
     ids = cfg['tundras']
+    headset = cfg.get('headset_tracker')
     if len(set(ids)) != 3:
         raise ValueError('Three unique Tundras required')
     os.umask(0o077)
     if args.replay:
-        run(args.replay, Path(str(args.replay)+'.quest.csv'), Path(str(args.replay)+'.replay.csv'), ids)
+        run(args.replay, Path(str(args.replay)+'.quest.csv'), Path(str(args.replay)+'.replay.csv'), ids, headset=headset)
         return
     directory = Path(cfg['directory'])
     print('Waiting for next WiVRn motion capture', flush=True)
@@ -138,7 +142,7 @@ def main():
     with quest.open('x') as stream:
         try:
             probe()
-            run(motion, quest, output, ids, True, probe)
+            run(motion, quest, output, ids, True, probe, headset)
         finally:
             if child and child.poll() is None:
                 child.terminate()

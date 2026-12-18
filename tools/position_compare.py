@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from math import exp
 import numpy as np
+from body_prediction import Body, Heading, Leg, Reference, HeadMount
 
 norm = np.linalg.norm
 UP = np.array([0., 1., 0.])
@@ -127,17 +128,27 @@ class Prediction:
 
 
 class Comparison:
-    def __init__(self, ids, stream):
+    def __init__(self, ids, stream, headset=None):
+        if headset in ids:
+            raise ValueError("The headset tracker must be separate from the body trackers")
+        self.headset = headset
+        self.mount = HeadMount()
         self.ids = ids
         self.align = Alignment()
         self.models = {}
+        self.heading = Heading()
+        self.references = {k: Reference() for k in ids}
+        self.legs = {}
         self.hip = None
         self.candidate = None
         self.floor = {}
         self.reach = {}
         self.writer = csv.writer(stream)
         self.writer.writerow(['host_s','serial','role','age_s','optical','quest','planted'] +
-                             [name+'_'+axis for name in ('lh','hold','coast','imu','head','body') for axis in 'xyz'])
+                             [name+'_'+axis for name in ('lh','hold','coast','imu','head','body') for axis in 'xyz'] +
+                             ['quality','heading','locked'] +
+                             [name+'_'+axis for name in ('bridge','constrained','knee') for axis in 'xyz'] +
+                             ['heading_source','mount_error_m'])
 
     def standing(self, t, samples):
         if self.hip or not all(k in samples and samples[k].light and samples[k].ready
@@ -153,6 +164,13 @@ class Comparison:
         if not self.candidate or self.candidate[0] != h:
             self.candidate = (h,t)
         if t-self.candidate[1] >= 1.5:
+            lateral = p-q
+            lateral[1] = 0
+            lateral *= .09/norm(lateral)
+            self.legs = {a: Leg(r,p,lateral), b: Leg(r,q,-lateral)}
+            # The feet define a lateral line, but not which side is left.
+            self.legs[b].pole = self.legs[a].pole.copy()
+            self.pelvis_origin = samples[h].optical.T
             self.hip = h
             self.floor = {a:p[1], b:q[1]}
             self.reach = {k:norm(r-samples[k].p)+.07 for k in (a,b)}
@@ -160,14 +178,19 @@ class Comparison:
 
     def frame(self, t, samples, head):
         self.standing(t, samples)
+        mount_error = self.mount.add(samples.get(self.headset), head)
         hip = samples.get(self.hip)
+        quality = {k:self.references[k].check(samples[k],self.floor.get(k))
+                   for k in self.ids if k in samples}
+        if hip and quality[self.hip] == 'ok':
+            self.heading.add(t,head,hip.p)
         # Learn only before a headset-assisted evaluation window begins.
         if head is not None and hip and hip.light and self.align.matrix is None:
             self.align.add(t, head, hip.p)
             if self.align.matrix is not None:
                 self.models.clear()
         aligned = self.align.matrix @ head if head is not None and self.align.matrix is not None else None
-        center = None
+        center = pelvis = turn = None
         for k in sorted(self.ids, key=lambda key: key != self.hip):
             s = samples.get(k)
             if not s or not s.ready:
@@ -178,14 +201,36 @@ class Comparison:
                 if not s.light:
                     continue
                 m = self.models[k] = Prediction(s, aligned)
+                # Snapshot the alignment at the anchor. Subsequent optical
+                # samples may train the NEXT window only.
+                heading = self.mount.matrix
+                m.source = 'mount'
+                if heading is None:
+                    heading = self.heading.matrix if self.heading.matrix is not None else self.align.matrix
+                    m.source = 'hip' if heading is not None else 'none'
+                m.enhanced = Body(s, head, heading, self.legs.get(k), quality[k] == 'ok')
             estimates = m.step(s, aligned, center, self.floor.get(k), self.reach.get(k))
             if estimates is None:
                 del self.models[k]
                 continue
+            enhanced = m.enhanced
+            # Never use a hip anchor newer than this foot window.
+            hip_model = self.models.get(self.hip)
+            joint = pelvis if hip_model and hip_model.start <= m.start else None
+            if not enhanced.step(s, head, joint, turn):
+                del self.models[k]
+                continue
             if k == self.hip:
                 center = m.body
+                pelvis = enhanced.point
+                turn = enhanced.bridge.frame @ s.imu @ self.pelvis_origin
             role = 'hip' if k == self.hip else 'foot' if k in self.floor else 'unknown'
             row = [t,k,role,round(t-m.start,5),int(s.light),int(estimates[3] is not None),int(m.plant is not None)]
             for v in (s.p if s.light else None, *estimates):
                 row.extend(['']*3 if v is None else np.round(v,6))
+            row.extend([quality[k], int(enhanced.heading is not None and head is not None
+                                        and enhanced.head is not None), int(enhanced.plant is not None)])
+            for v in (enhanced.bridge.point, enhanced.point, enhanced.knee):
+                row.extend(['']*3 if v is None else np.round(v,6))
+            row.extend([m.source, mount_error])
             self.writer.writerow(row)
