@@ -45,9 +45,10 @@ struct Track {
     samples = 0;
   }
 
-  void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true) {
+  void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true,
+           bool motionBias = false) {
     received = Clock::now();
-    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr);
+    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -103,7 +104,7 @@ struct Comparison {
   std::map<std::string, GyroProfile> calibration;
   std::ofstream csv;
   size_t rows = 0;
-  bool adaptive = true;
+  bool adaptive = true, motionBias = false;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
     std::lock_guard lock(mutex);
@@ -116,7 +117,7 @@ struct Comparison {
         t.delaySeconds = profile->second.delaySeconds;
       }
     }
-    t.Add(s, ref, adaptive);
+    t.Add(s, ref, adaptive, motionBias);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
     t.nextLog = s.time + 0.019;
     const Q& q = t.filter.attitude;
@@ -128,7 +129,12 @@ struct Comparison {
           << ',' << t.optical.w() << ',' << t.optical.x() << ',' << t.optical.y() << ',' << t.optical.z();
     else csv << ",,,,,,,,,,,,";
     const auto& bias = t.filter.Bias();
-    csv << ',' << t.filter.Learning() << ',' << bias.x() << ',' << bias.y() << ',' << bias.z() << '\n';
+    csv << ',' << t.filter.Learning() << ',' << bias.x() << ',' << bias.y() << ',' << bias.z();
+    if (motionBias) {
+      const auto& b = t.filter.MotionBias();
+      csv << ',' << b.x() << ',' << b.y() << ',' << b.z();
+    }
+    csv << '\n';
     ++rows;
   }
   void Draw(bool replay);

@@ -168,4 +168,45 @@ TEST(ImuOrientation, MatchBufferedPoseAndPreserveDriftThroughBlackout) {
   EXPECT_EQ(t.segment,2);
   EXPECT_NEAR(t.angle,0,1e-8);
 }
+
+TEST(ImuOrientation, MotionBiasReducesRollDriftWithoutChangingRestBias) {
+  lh::ImuOrientation baseline, dynamic;
+  Q truth = Q::Identity();
+  for (int i = 0; i <= 6000; ++i) {
+    auto s = Sample(i * 0.004);
+    if (i > 1000) {
+      // Ramp to 1 rad/s in one sample. Inject a 0.001 rad/s scale error.
+      truth = Q(Eigen::AngleAxisd((i - 1000.5) * 0.004, V::UnitX()));
+      Eigen::Map<V>(s.accel.data()) = truth.conjugate() * (9.81 * V::UnitY());
+      s.gyro[0] += 1.001;
+    }
+    baseline.Add(s);
+    dynamic.Add(s, true, nullptr, true);
+    ASSERT_LE(dynamic.MotionBias().norm(), 0.00150001);
+  }
+  EXPECT_LT(dynamic.attitude.angularDistance(truth), baseline.attitude.angularDistance(truth));
+  EXPECT_TRUE(dynamic.Bias().isApprox(baseline.Bias()));
+  EXPECT_TRUE(baseline.MotionBias().isZero());
+  const double peak = dynamic.MotionBias().norm();
+  EXPECT_GT(peak, 0);
+  for (int i = 6001; i <= 8000; ++i) dynamic.Add(Sample(i * 0.004), true, nullptr, true);
+  EXPECT_LT(dynamic.MotionBias().norm(), 0.01 * peak);
+  dynamic.Add(Sample(33), true, nullptr, true);
+  EXPECT_FALSE(dynamic.ready);
+  EXPECT_TRUE(dynamic.MotionBias().isZero());
+}
+
+TEST(ImuOrientation, MotionBiasCannotObserveLevelYawAndIgnoresClippedAccel) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 4000; ++i) {
+    auto s = Sample(i * 0.004, i > 1000 ? 1 : 0);
+    if (i > 2000) {
+      s.accel[0] = 30;
+      s.saturated = 1;
+    }
+    f.Add(s, true, nullptr, true);
+  }
+  EXPECT_TRUE(f.ready);
+  EXPECT_TRUE(f.MotionBias().isZero(1e-10));
+}
 }  // namespace

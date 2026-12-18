@@ -37,6 +37,21 @@ Use `--fixed-bias` to keep the startup estimate for comparison. The CSV adds
 `bias_learning` (last window accepted and no interruption since) and
 `bias_x`, `bias_y`, `bias_z` in rad/s, including the startup offset.
 
+### Experimental bias correction during motion
+
+Add `--motion-bias` to a live or replay command to try a temporary correction
+alongside rest calibration. Repeat the same replay without the flag to compare.
+The filter smooths acceleration in world space over 0.3 seconds and uses the
+tilt relative to gravity to estimate a small gyro error in the sensor frame.
+It uses no Lighthouse poses. It cannot observe heading around gravity, and
+sustained linear acceleration can resemble tilt and increase drift.
+
+The correction is capped at 0.0015 rad/s and decays faster once rest is
+confirmed. Clipped acceleration and sample intervals above 25 ms suspend
+updates. The extra CSV columns `motion_x`, `motion_y`, `motion_z` give the
+bias subtracted after gyro calibration in rad/s. The regular bias columns
+remain in raw sensor axes. This option is incompatible with `--fixed-bias`.
+
 ## Lighthouse alignment
 
 With light, the viewer waits eight seconds for the reference to settle and

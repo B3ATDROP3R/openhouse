@@ -16,9 +16,11 @@ class ImuOrientation {
   bool ready = false;
 
   const Vec& Bias() const { return bias_; }
+  const Vec& MotionBias() const { return motionBias_; }
   bool Learning() const { return learning_; }
 
-  void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr) {
+  void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr,
+           bool motionBias = false) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     // Accel clipping invalidates gravity and rest detection, but a valid gyro
     // still carries the entire rotation through a high-acceleration swing.
@@ -55,6 +57,10 @@ class ImuOrientation {
     Vec rate = (prev_ + w) * 0.5 - bias_;
     if (gyroMatrix) rate = *gyroMatrix * rate;  // calibrated sensor axes, after raw bias removal
     prev_ = w;
+    if (adaptive && motionBias) {
+      ObserveMotion(a, rate, dt, accelClipped);
+      rate -= motionBias_;
+    }
     // Correct only tilt. Suppress accelerometer feedback during fast motion.
     if (!accelClipped && gravityError < 0.35 && rate.norm() < 0.5)
       rate += 0.8 * a.normalized().cross(attitude.conjugate() * Vec::UnitY());
@@ -64,6 +70,32 @@ class ImuOrientation {
   }
 
  private:
+  // Temporary bias in calibrated body axes (rad/s). Smooth acceleration
+  // in world space and average the matching rotations over the same window
+  // so the tilt residual maps back to the axes that produced it.
+  Vec motionBias_ = Vec::Zero(), gravity_ = 9.81 * Vec::UnitY();
+  Eigen::Matrix3d meanRotation_ = Eigen::Matrix3d::Zero();
+
+  void ObserveMotion(const Vec& a, const Vec& rate, double dt, bool clipped) {
+    motionBias_ *= 1 - dt * (learning_ ? 1.0 : 0.1);
+    if (clipped || dt > 0.025) return;
+
+    const Eigen::Matrix3d rotation = attitude.toRotationMatrix();
+    Vec world = rotation * a;
+    world += (0.5 * dt) * (rotation * rate).cross(world);
+    const double k = dt / (0.3 + dt);
+    gravity_ += k * (world - gravity_);
+    meanRotation_ += k * (rotation - meanRotation_);
+    if (learning_ || rate.norm() < 0.1 || std::abs(gravity_.norm() - 9.81) > 1.5) return;
+
+    // Gravity constrains tilt only. Limit the effect of sustained acceleration.
+    Vec tilt = gravity_.normalized().cross(Vec::UnitY());
+    if (tilt.norm() > 0.25) return;
+    if (tilt.norm() > 0.05) tilt *= 0.05 / tilt.norm();
+    motionBias_ -= (0.01 * dt) * meanRotation_.transpose() * tilt;
+    if (motionBias_.norm() > 0.0015) motionBias_ *= 0.0015 / motionBias_.norm();
+  }
+
   // Use whole windows so a quiet instant during a turn cannot update bias.
   // The mean residual gate also rejects steady yaw with very low variance.
   struct Window {
