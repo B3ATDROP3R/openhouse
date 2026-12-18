@@ -38,9 +38,9 @@ struct Track {
     samples = 0;
   }
 
-  void Add(const lh::ImuSample& s, const std::optional<Ref>& ref) {
+  void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true) {
     received = Clock::now();
-    filter.Add(s);
+    filter.Add(s, adaptive);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -93,11 +93,12 @@ struct Comparison {
   std::map<std::string, Track> tracks;
   std::ofstream csv;
   size_t rows = 0;
+  bool adaptive = true;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
     std::lock_guard lock(mutex);
     auto& t = tracks[id];
-    t.Add(s, ref);
+    t.Add(s, ref, adaptive);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
     t.nextLog = s.time + 0.019;
     const Q& q = t.filter.attitude;
@@ -108,7 +109,8 @@ struct Comparison {
           << ',' << t.matched.w() << ',' << t.matched.x() << ',' << t.matched.y() << ',' << t.matched.z()
           << ',' << t.optical.w() << ',' << t.optical.x() << ',' << t.optical.y() << ',' << t.optical.z();
     else csv << ",,,,,,,,,,,,";
-    csv << '\n';
+    const auto& bias = t.filter.Bias();
+    csv << ',' << t.filter.Learning() << ',' << bias.x() << ',' << bias.y() << ',' << bias.z() << '\n';
     ++rows;
   }
   void Draw(bool replay);

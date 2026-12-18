@@ -70,7 +70,7 @@ void Card(float x, float y, float w, float h, const std::string& id, const Track
       !t.filter.ready ? "Hold still" : t.firstReference && !t.aligned ? "Settling" : "IMU only");
   Label(x+w-105,y+18,17,paired ? cyan : gray,status,true);
   d->AddLine({x+20,y+52},{x+w-20,y+52},rule);
-  Label(x+w*.25f,y+65,17,cyan,"IMU",true);
+  Label(x+w*.25f,y+65,17,cyan,!stale && t.filter.Learning() ? "IMU  ·  Rest detected" : "IMU",true);
   Label(x+w*.75f,y+65,17,gold,"Lighthouse",true);
   float mid = y+h/2+12, size = std::min(w/7.5f,(h-150)/3.2f);
   if (!stale && t.filter.ready)
@@ -93,6 +93,7 @@ void Comparison::Draw(bool replay) {
   ImGui::Begin("Orientation",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground);
   Label(26,21,26,white,"Orientation");
   Label(210,27,16,gray,replay ? "REPLAY" : "LIVE");
+  if (display.x > 710) Label(310,27,16,gray,adaptive ? "Auto gyro bias" : "Fixed gyro bias");
   ImGui::SetCursorPos({std::max(300.f,display.x-198),16});
   ImGui::PushFont(nullptr,17);
   bool reset = ImGui::Button("Realign all",{162,36});

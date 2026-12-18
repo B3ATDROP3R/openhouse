@@ -13,11 +13,30 @@ axes. Amber shows Openhouse's Lighthouse pose before smoothing or prediction.
 Both use fixed origins. Moving a tracker without rotating it should leave the
 models in place. This diagnostic does not publish poses to SteamVR.
 
-The IMU estimate uses the initial mean gyro bias, midpoint integration and
-gravity to correct tilt. It works in the dark with arbitrary starting heading.
+The IMU estimate starts with the mean gyro bias, integrates angular velocity
+at the midpoint and uses gravity to correct tilt. It works in the dark with arbitrary starting heading.
 Yaw is unconstrained. Slow movement during startup can bias the estimate.
 Clipping, invalid samples, backwards timestamps and gaps over 100 ms restart
 calibration. Accelerometer feedback can mistake sustained acceleration for tilt.
+
+## Automatic gyro bias
+
+By default, each tracker refines its bias independently. Every two seconds
+the filter checks accelerometer and gyro variation and the average rotation
+remaining after bias subtraction. A quiet window nudges the bias toward the
+measured mean with a six-second time constant. The viewer shows "Rest detected"
+after an accepted window. A large movement or sample gap interrupts learning.
+The correction only affects future integration. It cannot recover past yaw drift.
+
+The filter cannot distinguish very slow, steady yaw from sensor bias.
+The mean-rate limit is 0.0015 rad/s (about 0.086 degrees/s) and total adjustment
+is capped at 0.003 rad/s relative to startup. Keep still during calibration.
+
+Use `--fixed-bias` to keep the startup estimate for comparison. The CSV adds
+`bias_learning` (last window accepted and no interruption since) and
+`bias_x`, `bias_y`, `bias_z` in rad/s, including the startup offset.
+
+## Lighthouse alignment
 
 With light, the viewer waits eight seconds for the reference to settle and
 averages the next two seconds of orientation offsets. It applies this fixed
@@ -33,7 +52,8 @@ on the connected wireless devices. Use --imu-test for passive capture instead.
 ```sh
 lhcapture trial --seconds 320 --imu-lh2
 lhviz --imu --replay trial/input.lhraw --room roommap.json
-lhviz --fast --replay trial/input.lhraw --room roommap.json --imu-log trial.csv
+lhviz --fast --replay trial/input.lhraw --room roommap.json --imu-log auto.csv
+lhviz --fast --replay trial/input.lhraw --room roommap.json --fixed-bias --imu-log fixed.csv
 ```
 
 Use a room map for the room in which the recording was made. Fast replay with

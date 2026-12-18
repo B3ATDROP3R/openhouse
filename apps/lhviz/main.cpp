@@ -176,7 +176,7 @@ ImVec4 RssiColor(int rssi) {
 
 int main(int argc, char** argv) {
   lh::SessionOptions options;
-  bool imuMode = false;
+  bool imuMode = false, fixedBias = false;
   std::string imuLog;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
   double screenshotAfter = 0;
@@ -188,6 +188,7 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--replay") options.replayPath = next();
+    else if (a == "--fixed-bias") imuMode = fixedBias = true;
     else if (a == "--imu") imuMode = true;
     else if (a == "--optical-reference") { imuMode = true; options.disableImuDevices.push_back(next()); }
     else if (a == "--imu-log") { imuMode = true; imuLog = next(); }
@@ -198,7 +199,7 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--imu] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--fixed-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
              "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
@@ -212,6 +213,7 @@ int main(int argc, char** argv) {
   }
   if (imuMode) options.saveRoomMap = false;
   imu::Comparison comparison;
+  comparison.adaptive = !fixedBias;
   if (!imuLog.empty()) {
     for (const auto& input : {options.replayPath, options.roomMapPath, options.steamDatabasePath}) {
       std::error_code ec;
@@ -223,7 +225,7 @@ int main(int argc, char** argv) {
     comparison.csv.open(imuLog);
     if (!comparison.csv) { fprintf(stderr, "Cannot open IMU log\n"); return 1; }
     comparison.csv << "serial,device_s,w,x,y,z,segment,reference_s,elapsed_s,angle_deg,yaw_deg,"
-                      "imu_w,imu_x,imu_y,imu_z,lh_w,lh_x,lh_y,lh_z\n";
+                      "imu_w,imu_x,imu_y,imu_z,lh_w,lh_x,lh_y,lh_z,bias_learning,bias_x,bias_y,bias_z\n";
   }
   auto session = imuMode ? lh::runtime::CreateObservedSession(options,
       [&](const auto& id, const auto& s, auto ref) { comparison.Add(id, s, ref); })

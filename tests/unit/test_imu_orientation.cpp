@@ -35,6 +35,56 @@ TEST(ImuOrientation, MovementAndDiscontinuitiesRequireStillness) {
   EXPECT_FALSE(f.ready);
 }
 
+TEST(ImuOrientation, LearnsSmallBiasWithoutChangingPastHeading) {
+  lh::ImuOrientation adaptive, fixed;
+  for (int i = 0; i <= 7500; ++i) {
+    const auto s = Sample(i * 0.004, i > 750 ? 0.001 : 0.);
+    adaptive.Add(s);
+    fixed.Add(s, false);
+    if (i == 1100) { EXPECT_FALSE(adaptive.Learning()); }
+  }
+  ASSERT_TRUE(adaptive.Learning());
+  EXPECT_FALSE(fixed.Learning());
+  EXPECT_NEAR(adaptive.Bias().y(), -0.019, 0.00002);
+  EXPECT_NEAR(fixed.Bias().y(), -0.02, 1e-10);
+  EXPECT_NEAR(fixed.attitude.angularDistance(Q::Identity()), 0.027, 0.00001);
+  const double drift = adaptive.attitude.angularDistance(Q::Identity());
+  EXPECT_GT(drift, 0.002);
+  EXPECT_LT(drift, 0.008);
+}
+
+TEST(ImuOrientation, PreservesSlowYawAndRejectsVibration) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 750; ++i) f.Add(Sample(i * 0.004));
+  const V initial = f.Bias();
+  // A level turn leaves the accelerometer unchanged.
+  for (int i = 751; i <= 3250; ++i) f.Add(Sample(i * 0.004, 0.002));
+  EXPECT_FALSE(f.Learning());
+  EXPECT_NEAR(f.attitude.angularDistance(Q::Identity()), 0.020, 1e-5);
+  for (int i = 3251; i <= 4750; ++i) {
+    auto vibrating = Sample(i * 0.004, 0.001);
+    vibrating.accel[0] = i % 2 ? 0.2 : -0.2;
+    f.Add(vibrating);
+  }
+  EXPECT_FALSE(f.Learning());
+  EXPECT_NEAR((initial - f.Bias()).norm(), 0, 1e-10);
+}
+
+TEST(ImuOrientation, MotionAndGapsDiscardPartialRestWindows) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1200; ++i) f.Add(Sample(i * 0.004));
+  f.Add(Sample(4.804, 0.3));
+  for (int i = 1202; i <= 1650; ++i) f.Add(Sample(i * 0.004, 0.001));
+  EXPECT_FALSE(f.Learning());
+  for (int i = 1660; i <= 2100; ++i) f.Add(Sample(i * 0.004, 0.001));
+  EXPECT_FALSE(f.Learning());
+  for (int i = 2101; i <= 2200; ++i) f.Add(Sample(i * 0.004, 0.001));
+  ASSERT_TRUE(f.Learning());
+  f.Add(Sample(9));
+  EXPECT_FALSE(f.ready);
+  EXPECT_FALSE(f.Learning());
+}
+
 TEST(ImuOrientation, MatchBufferedPoseAndPreserveDriftThroughBlackout) {
   imu::Track t;
   for (int i = 0; i <= 3500; ++i) {

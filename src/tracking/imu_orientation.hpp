@@ -7,7 +7,7 @@
 namespace lh {
 
 // Six-axis attitude in a local Y-up frame. Heading is arbitrary at startup.
-// Hold the initial bias fixed so the comparison measures free-running drift.
+// Bias learning uses only accelerometer and gyro measurements.
 class ImuOrientation {
  public:
   using Vec = Eigen::Vector3d;
@@ -15,7 +15,10 @@ class ImuOrientation {
   Quat attitude = Quat::Identity();
   bool ready = false;
 
-  void Add(const ImuSample& s) {
+  const Vec& Bias() const { return bias_; }
+  bool Learning() const { return learning_; }
+
+  void Add(const ImuSample& s, bool adaptive = true) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     if (!std::isfinite(s.time) || !a.allFinite() || !w.allFinite() || s.saturated) {
       *this = {};
@@ -40,9 +43,12 @@ class ImuOrientation {
       prev_ = w;
       if (s.time - start_ < 3.0) return;
       attitude = Quat::FromTwoVectors(accelMean_, Vec::UnitY());
+      initialBias_ = bias_;
       ready = true;
       return;
     }
+    if (adaptive) ObserveRest(a, w, dt);
+    else ClearWindow();
     Vec rate = (prev_ + w) * 0.5 - bias_;
     prev_ = w;
     // Correct only tilt. Suppress accelerometer feedback during fast motion.
@@ -54,6 +60,47 @@ class ImuOrientation {
   }
 
  private:
+  // Use whole windows so a quiet instant during a turn cannot update bias.
+  // The mean residual gate also rejects steady yaw with very low variance.
+  struct Window {
+    double duration = 0;
+    Vec accel = Vec::Zero(), residual = Vec::Zero();
+    double accelSquared = 0, residualSquared = 0;
+  } window_;
+  bool learning_ = false;
+
+  void ClearWindow() {
+    window_ = {};
+    learning_ = false;
+  }
+
+  void ObserveRest(const Vec& a, const Vec& w, double dt) {
+    const Vec residual = w - bias_;
+    if (dt > 0.025 || residual.norm() > 0.06 || std::abs(a.norm() - 9.81) > 0.4) {
+      ClearWindow();
+      return;
+    }
+    auto& b = window_;
+    b.duration += dt;
+    b.accel += dt * a;
+    b.residual += dt * residual;
+    b.accelSquared += dt * a.squaredNorm();
+    b.residualSquared += dt * residual.squaredNorm();
+    if (b.duration < 2.0) return;
+
+    const Vec mean = b.residual / b.duration;
+    const double accelVar = b.accelSquared / b.duration - (b.accel / b.duration).squaredNorm();
+    const double gyroVar = b.residualSquared / b.duration - mean.squaredNorm();
+    // Vector RMS limits in m/s² and rad/s. Also bound total departure from
+    // startup bias so repeated sub-threshold turns cannot drag it indefinitely.
+    const Vec candidate = bias_ + (1 - std::exp(-b.duration / 6.0)) * mean;
+    learning_ = accelVar < 0.075 * 0.075 && gyroVar < 0.012 * 0.012 &&
+                mean.norm() < 0.0015 && (candidate - initialBias_).norm() < 0.003;
+    if (learning_) bias_ = candidate;
+    b = {};
+  }
+
+  Vec initialBias_ = Vec::Zero();
   Vec prev_ = Vec::Zero(), bias_ = Vec::Zero(), accelMean_ = Vec::Zero();
   double lastTime_ = 0, start_ = 0;
   int count_ = 0;
