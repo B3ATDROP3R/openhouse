@@ -1210,8 +1210,8 @@ void Ui::ReceiverOverview(const std::vector<RadioView>& radios) {
   ImGui::Spacing();
 
   ImGui::BeginChild("##receiver", ImVec2(0, 0), ImGuiChildFlags_None);   // scrolls below the tiles
+  ImGui::SeparatorText(TR("Radios"));
   if (std::any_of(radios.begin(), radios.end(), [](const auto& r) { return r.state.wire.id != 0; })) {
-    ImGui::SeparatorText(TR("SW3 wired sync"));
     std::array<const RadioView*, 5> group{};
     bool ready = radios.size() == 3;
     for (const auto& rv : radios) {
@@ -1222,36 +1222,27 @@ void Ui::ReceiverOverview(const std::vector<RadioView>& radios) {
     }
     const auto base = [&](int id) { return group[id] ? group[id]->state.wire.base : 0u; };
     ready &= base(1) && base(3) && base(4) && base(1) != base(3) && base(1) != base(4) && base(3) != base(4);
-    ImGui::TextWrapped("%s", TR("ID 1 supplies timing. ID 3 takes over by RF if ID 1 goes offline. Settings survive a restart."));
+    bool hybrid = true, off = true;
+    for (const auto& rv : radios) {
+      const auto& w = rv.state.wire;
+      hybrid &= w.mode == 6 && w.saved;
+      off &= w.mode == 0 && !w.saved;
+    }
+    const bool mixed = !hybrid && !off;
     ImGui::BeginDisabled(!ready || pairing);
-    bool enable = ImGui::Button(TR("Enable hybrid"));
-    ImGui::SameLine();
-    bool disable = ImGui::Button(TR("Disable wired sync"));
-    ImGui::EndDisabled();
-    if (ready && (enable || disable)) {
+    if (ImGui::Checkbox(TR("Wired sync"), &hybrid)) {
       for (int id : {3, 4, 1})
-        group[id]->dongle->SetHybrid(uint8_t(id), base(1), base(3), enable, Report(lh::i18n::Fmt(TR("Sync ID %d"), id)));
+        group[id]->dongle->SetHybrid(uint8_t(id), base(1), base(3), hybrid, Report(lh::i18n::Fmt(TR("Radio %d"), group[id]->radio)));
     }
-    if (!ready) ImGui::TextWrapped("%s", TR("Waiting for all three compatible main radios on this receiver."));
-    bool allOn = true, allOff = true;
-    for (int id : {1, 3, 4}) {
-      if (!group[id]) continue;
-      const auto& w = group[id]->state.wire;
-      allOn &= w.mode == 6 && w.saved;
-      allOff &= w.mode == 0 && !w.saved;
-      const char* state = w.mode == 0 ? TR("Off") : w.mode != 6 ? TR("Test mode") :
-          !w.role ? TR("Searching") : w.backup ? (w.role == 1 ? TR("Backup master") : TR("Backup RF")) :
-          w.role == 1 ? TR("Master") : w.grid == 3 ? TR("Wire locked") : TR("RF recovery");
-      ImGui::TextColored(w.backup || !w.role ? kWarn : ImGui::GetStyleColorVec4(ImGuiCol_Text), TR("ID %d  (USB %d)   %s"), id, group[id]->radio, state);
+    ImGui::EndDisabled();
+    if (ready && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+      ImGui::SetTooltip(TR("Radio %d leads. Radio %d takes over by RF if needed.\nSaved on the receiver."),
+                        group[1]->radio, group[3]->radio);
+    if (!ready || mixed) {
       ImGui::SameLine();
-      ImGui::TextDisabled("%s", w.pending ? TR("Saving") : w.saved ? TR("Hybrid saved") : TR("Off at boot"));
-      if (id != 1 && w.mode == 6)
-        ImGui::TextDisabled(TR("Edges used %u    RF corrections %u    Failovers %u"), w.used, w.fallback, w.failures);
+      ImGui::TextColored(kWarn, "%s", !ready ? TR("Waiting for three main radios") : TR("Mixed or temporary settings"));
     }
-    if (ready && !allOn && !allOff)
-      ImGui::TextWrapped("%s", TR("Temporary or mixed settings. Choose a mode to save it on all three radios."));
   }
-  ImGui::SeparatorText(TR("Radios"));
   // One small card per radio: its number, devices on it, in step or not. Picking one opens its own pages.
   const float fs = ImGui::GetFontSize();
   const float avail = ImGui::GetContentRegionAvail().x;
@@ -1271,10 +1262,31 @@ void Ui::ReceiverOverview(const std::vector<RadioView>& radios) {
     ImGui::TextDisabled("%s", lh::i18n::Fmt(TR("%d of %d on"), d.joined, d.paired).c_str());
     const std::string step = d.syncMode == 1 ? std::string(TR("Leading")) : d.syncMode == 2 ? lh::i18n::Fmt(TR("In step, %d"), d.syncRank)
                            : d.syncMode == 0 ? std::string(TR("On its own")) : std::string("-");
-    ImGui::TextColored(d.syncMode == 1 || d.syncMode == 2 ? kInfo : kOff, "%s", step.c_str());
+    const auto& w = d.wire;
+    if (w.mode == 6) {
+      const char* label = !w.role ? TR("Searching") : w.backup ? (w.role == 1 ? TR("RF lead") : TR("RF backup")) :
+                          w.role == 1 ? TR("Wired lead") : w.grid == 3 ? TR("Wired") : TR("RF sync");
+      ImGui::TextColored(!w.role || w.backup ? kWarn : kInfo, "%s", label);
+    } else {
+      ImGui::TextColored(d.syncMode == 1 || d.syncMode == 2 ? kInfo : kOff, "%s", step.c_str());
+    }
     ImGui::EndChild();
     if (ImGui::IsItemClicked()) dongle_ = d.serial;   // its own pages
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lh::i18n::Fmt(TR("Open Radio %d"), radios[k].radio).c_str());
+    if (ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();
+      ImGui::TextUnformatted(lh::i18n::Fmt(TR("Open Radio %d"), radios[k].radio).c_str());
+      if (w.id) {
+        ImGui::TextDisabled(TR("Hardware ID %d"), w.id);
+        ImGui::TextUnformatted(w.pending ? TR("Saving…") : w.saved ? TR("Hybrid at startup") : TR("RF at startup"));
+        if (w.mode == 6 && w.id != 1) {
+          ImGui::Separator();
+          ImGui::Text(TR("Wired samples  %u"), w.used);
+          ImGui::Text(TR("RF corrections  %u"), w.fallback);
+          ImGui::Text(TR("Failovers  %u"), w.failures);
+        }
+      }
+      ImGui::EndTooltip();
+    }
     ImGui::PopID();
   }
 

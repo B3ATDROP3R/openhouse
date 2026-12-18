@@ -7,11 +7,12 @@ uses Linux hidraw and Python 3 with no third-party modules.
 ## Hybrid with RF backup (v3)
 
 In Dongle Manager select the **Multi Receiver** and open **Overview**.
-Under **SW3 wired sync**, choose **Enable hybrid** or **Disable wired sync**.
-Both commands save the selection on the receiver. The firmware identifies
+Check **Wired sync** under **Radios** for hybrid timing or clear it for
+ordinary RF. The receiver saves the selection. Hover over a radio card
+for its hardware ID, startup mode and follower timing counters. The firmware identifies
 the three radios by hardware strap (1, 3, 4). USB port numbers may differ.
 The panel groups radios by physical hub and requires three compatible mains
-with distinct network addresses. Check each row after saving. Writes are
+with distinct network addresses. Check the radio cards after saving. Writes are
 per radio. If a radio disconnects during setup, reconnect it and apply the
 selection again. Avoid unplugging during a save. The existing pairing page
 holds an appended record and a page erase briefly interrupts polling.
