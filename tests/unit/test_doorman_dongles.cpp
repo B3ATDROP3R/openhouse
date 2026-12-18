@@ -753,6 +753,103 @@ TEST_F(Doorman, TwoDonglesSplitTheChannelsAndOneLeftGetsThemAllBack) {
   EXPECT_EQ(LastHome("B0"), 0xFFFF);
 }
 
+TEST_F(Doorman, ActiveSlotsSplitBeforeIdentificationAndSurviveBriefLoss) {
+  Plug("A", L"TESTA");
+  Plug("B", L"TESTB");
+  Step();
+  for (auto path : {"A0", "B0"}) Queue(path, Info(0x0057));
+  Step();
+  // No Ident or config reply. B is paired but idle at first.
+  Queue("A0", Live(1));
+  Queue("B0", Live(0));
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0xFFFF);
+  Queue("B0", Live(4));
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0x00FF);
+  EXPECT_EQ(LastHome("B0"), 0xFF00);
+  const auto count = Sent("A0", 0x36);
+  Queue("B0", Live(0));
+  Step();
+  t += 9;
+  Step(); Step();
+  Queue("B0", Live(4));
+  Step(); Step();
+  EXPECT_EQ(Sent("A0", 0x36), count);
+  Queue("B0", Live(0));
+  Step();
+  t += 12;
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0xFFFF);
+  EXPECT_EQ(LastHome("B0"), 0xFFFF);
+}
+
+TEST_F(Doorman, FixedMultiReceiverReservesOnlyBoard24WhileOpen) {
+  lh::DoormanChannelPolicy policy;
+  policy.stableMultiReceiver = true;
+  transport->SetDoormanChannelPolicy(policy);
+  Plug("A", L"TESTA");
+  Plug("B", L"TESTB");
+  Plug("C", L"TESTC");
+  Plug("D", L"TESTD");
+  Step();
+  auto info = Info(0x0058);
+  info[60] = 24;
+  for (auto path : {"A0", "B0", "C0"}) Queue(path, info);
+  info[60] = 23;
+  Queue("D0", info);
+  Step(); Step();
+  t += 30;
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0x001F);
+  EXPECT_EQ(LastHome("B0"), 0x03E0);
+  EXPECT_EQ(LastHome("C0"), 0xFC00);
+  EXPECT_EQ(LastHome("D0"), 0xFFFF);
+  fake::Unplug("B");
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0x00FF);
+  EXPECT_EQ(LastHome("C0"), 0xFF00);
+  transport->SetDoormanChannelPolicy({});
+  Step(); Step();
+  EXPECT_EQ(LastHome("A0"), 0xFFFF);
+}
+
+TEST(DoormanHomesPlan, StableBoundariesRespectMasksAndResumeBalancingWhenDisabled) {
+  lh::usb::DoormanHomePlanner planner;
+  std::vector<std::string> names{"A", "B"};
+  const auto initial = planner.Homes(names, 0, names);
+  for (int t = 2; t <= 90; t += 2) {
+    planner.Observe("A", 0x00E0, Flat(3), t);
+    planner.Observe("B", 0xFF00, Flat(3), t);
+    EXPECT_EQ(planner.Homes(names, t, names), initial);
+  }
+  planner.Homes(names, 91);
+  for (int t = 92; t <= 180; t += 2) {
+    planner.Observe("A", 0x00E0, Flat(3), t);
+    planner.Observe("B", 0xFF00, Flat(3), t);
+    planner.Homes(names, t);
+  }
+  EXPECT_NE(planner.Homes(names, 181), initial);
+  lh::DoormanChannelPolicy policy;
+  policy.globalBlacklist = 0x8000;
+  policy.dongles["A"] = {lh::DoormanChannelPolicy::Mode::Whitelist, 0x03E0};
+  planner.SetPolicy(policy);
+  auto homes = planner.Homes(names, 182, names);
+  EXPECT_EQ(homes[0], 0x03E0);
+  EXPECT_EQ(homes[1] & 0x83E0, 0);
+}
+
+TEST(DoormanHomesPlan, ManualRepeaterClearsGraceAndOverridesFixedMode) {
+  using lh::usb::HomeUse;
+  lh::usb::DoormanHomeActivity activity;
+  EXPECT_EQ(activity.Update(0, true, 24, false, false), HomeUse::Shared);
+  EXPECT_EQ(activity.Update(11.99, false, 24, false, false), HomeUse::Grace);
+  EXPECT_EQ(activity.Update(12, false, 24, false, false), HomeUse::Idle);
+  EXPECT_EQ(activity.Update(13, true, 24, false, true), HomeUse::Fixed);
+  EXPECT_EQ(activity.Update(14, false, 24, true, true), HomeUse::Idle);
+  EXPECT_EQ(activity.Update(15, false, 24, false, false), HomeUse::Idle);
+}
+
 TEST_F(Doorman, ADongleTooOldForItsShareKeepsAllChannelsAndIsReported) {
   Plug("A", L"TESTA");
   Plug("B", L"TESTB");

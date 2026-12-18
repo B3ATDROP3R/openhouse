@@ -793,9 +793,7 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     }
   }
   const DoormanChannelPolicy& policy = homePlanner_.Policy();
-  // An idle dongle (no devices connected) sends nothing but join beacons (outside every home),
-  // so it doesn't claim a slice of the multi-dongle split; it still obeys its own user policy so
-  // configured blacklists/whitelists take effect immediately when the first device joins.
+  // Outside the split, still respect manual restrictions on the first join.
   auto idleHomeFor = [&](const std::string& serial) -> uint16_t {
     const auto it = policy.dongles.find(serial);
     if (it != policy.dongles.end()) {
@@ -810,11 +808,15 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     return DoormanPopcount(g) >= homePlanner_.MinHome() ? g : uint16_t(0xFFFF);
   };
   std::vector<DoormanDongle*> open;   // in serial order (doorman_ is kept sorted): the same split every time
-  std::vector<std::string> serials;
+  std::vector<std::string> serials, fixed;
+  bool hold = false;
   for (const auto& d : dongles) {
     if (!d->IsOpen()) continue;
     if (d->Repeater().role != 1) d->SetHopTuning(policy.tuning);
-    if (d->Connected().empty()) {
+    const auto use = d->ChannelUse(now, policy.stableMultiReceiver);
+    if (use == HomeUse::Grace) hold = true;
+    if (use == HomeUse::Fixed) fixed.push_back(d->Serial());
+    if (use == HomeUse::Idle) {
       d->SetHome(idleHomeFor(d->Serial()));
       d->WatchChannels(false);
       continue;
@@ -828,7 +830,7 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     DoormanDongle::ChannelReport report;
     if (d->TakeChannels(&report)) homePlanner_.Observe(d->Serial(), report.mask, report.loss, now);
   }
-  const std::vector<uint16_t> homes = homePlanner_.Homes(serials, now);
+  const std::vector<uint16_t> homes = homePlanner_.Homes(serials, now, fixed, hold);
   if (!homePlanner_.Change().empty()) Log(LogLevel::Info, "Doorman channels: %s\n", homePlanner_.Change().c_str());
   for (size_t i = 0; i < open.size(); ++i) open[i]->SetHome(homes[i]);
   if (int(open.size()) != homesPlannedFor_) {

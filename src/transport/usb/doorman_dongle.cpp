@@ -332,6 +332,8 @@ bool DoormanDongle::TakeOpened() {
   for (int i = 0; i < kSlots; ++i) { frag_[i].clear(); packSeq_[i] = -1; }
   const uint8_t on = 1;
   Send(kCmdPacked, &on, 1);   // full stream reports; a dongle without it ignores the command and sends whole frames
+  homeActivity_ = {};
+  board_ = -1;
   slotCount_ = 8;
   sentHome_ = -1;               // it may still have a home from before (until it's unplugged): told again
   haveSentTuning_ = false;
@@ -464,6 +466,12 @@ bool DoormanDongle::TakeChannels(ChannelReport* out) {
 
 bool DoormanDongle::TakesHome(int channels) const {
   return firmware_ >= 0x002F && channels >= DoormanMinHomeChannels(firmware_);
+}
+
+HomeUse DoormanDongle::ChannelUse(double now, bool stable) {
+  bool active = false;
+  for (const auto& slot : slots_) active |= slot.active;
+  return homeActivity_.Update(now, active, board_.load(), rep_.role == 1 && !rep_.autoRole, stable);
 }
 
 void DoormanDongle::SetHopTuning(const DoormanChannelPolicy::HopTuning& tuning) {

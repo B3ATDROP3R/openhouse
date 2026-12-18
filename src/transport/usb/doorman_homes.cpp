@@ -195,16 +195,24 @@ void DoormanHomePlanner::PlanFresh(const std::vector<std::string>& dongles) {
   }
 }
 
-std::vector<uint16_t> DoormanHomePlanner::Homes(const std::vector<std::string>& dongles, double now) {
+std::vector<uint16_t> DoormanHomePlanner::Homes(const std::vector<std::string>& dongles, double now,
+                                                 const std::vector<std::string>& fixed, bool hold) {
   change_.clear();
-  if (dongles != order_ || policyDirty_) {
+  if (dongles != order_ || fixed != fixed_ || policyDirty_) {
     const bool wasDirty = policyDirty_;
     policyDirty_ = false;
     PlanFresh(dongles);
+    // Apply user masks first. Freeze only these boundaries, leaving the
+    // firmware free to adapt its hopping mask within the assigned home.
+    fixed_ = fixed;
+    for (const auto& serial : fixed_) {
+      const auto it = dongles_.find(serial);
+      if (it != dongles_.end()) it->second.pinned = true;
+    }
     changedAt_ = now;
     if (wasDirty && change_.empty() && !dongles.empty())
       change_ = IsDefaultPolicy(policy_) && !policy_.fourWaySplit ? "channel policy reset to automatic" : "channel policy applied";
-  } else if (dongles.size() >= 2 && now - changedAt_ >= kSwapEvery) {
+  } else if (!hold && dongles.size() >= 2 && now - changedAt_ >= kSwapEvery) {
     int unpinnedCount = 0;
     for (const auto& s : order_) unpinnedCount += !dongles_[s].pinned;
     if (unpinnedCount >= 2 && unpinnedCount <= HomesMax()) Rebalance(now);

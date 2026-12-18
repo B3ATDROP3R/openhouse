@@ -26,6 +26,27 @@
 
 namespace lh::usb {
 
+// One per open dongle, updated on the USB reader thread. A joined slot already
+// uses airtime while the host is still fetching the tracker's identity.
+enum class HomeUse { Idle, Shared, Grace, Fixed };
+class DoormanHomeActivity {
+ public:
+  HomeUse Update(double now, bool active, int board, bool manualRepeater, bool stable) {
+    if (manualRepeater) {
+      until_ = -1;
+      return HomeUse::Idle;
+    }
+    if (active) until_ = now + 12.0;
+    // Board 24 includes the SW3. An idle radio can temporarily auto-repeat.
+    if (stable && board == 24) return HomeUse::Fixed;
+    if (active) return HomeUse::Shared;
+    return now < until_ ? HomeUse::Grace : HomeUse::Idle;
+  }
+
+ private:
+  double until_ = -1;
+};
+
 constexpr int kDoormanChannels = 16;
 constexpr int kDoormanMinHomeChannels = 4;   // firmware HOME_MIN_SIZE (cmd 0x36, fw 0x003A+)
 // The smallest home a dongle with firmware `fw` takes (cmd 0x36 from 0x002F).
@@ -63,8 +84,10 @@ class DoormanHomePlanner {
   int HomesMax() const { return policy_.fourWaySplit ? 4 : 3; }
 
   // Each dongle's home now, for `dongles` (serials, in the order homes are handed out). A new set
-  // of dongles or a policy change replans from scratch.
-  std::vector<uint16_t> Homes(const std::vector<std::string>& dongles, double now);
+  // of dongles or a policy change replans from scratch. Fixed radios keep
+  // their boundaries. Hold pauses adaptive moves during a brief dropout.
+  std::vector<uint16_t> Homes(const std::vector<std::string>& dongles, double now,
+                              const std::vector<std::string>& fixed = {}, bool hold = false);
   // A channel report: the mask the dongle hops on and its loss % per channel over its last 2 s
   // round (channels it didn't poll read 0: only those in `mask` count).
   void Observe(const std::string& dongle, uint16_t mask, const std::array<uint8_t, kDoormanChannels>& loss, double now);
@@ -91,7 +114,7 @@ class DoormanHomePlanner {
 
   DoormanChannelPolicy policy_;
   bool policyDirty_ = false;
-  std::vector<std::string> order_;
+  std::vector<std::string> order_, fixed_;
   std::map<std::string, Dongle> dongles_;
   double changedAt_ = -1e300;
   std::string change_;
