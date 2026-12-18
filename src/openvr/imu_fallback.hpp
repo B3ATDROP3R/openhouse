@@ -14,6 +14,9 @@ class ImuFallback {
   using V = Eigen::Vector3d;
   struct Track {
     ImuOrientation filter;
+    V acceleration = V::Zero();
+    double spin = 0, deviceTime = 0;
+    bool clipped = false;
     double received = -1, recovery = -1;
     bool light = false, anchored = false, holding = false;
     Q alignment = Q::Identity(), lastRotation = Q::Identity();
@@ -38,9 +41,30 @@ class ImuFallback {
     const auto* profile = p == profiles_.end() ? nullptr : &p->second;
     if (profile && profile->accel) profile->accel->Apply(sample);
     t.filter.Add(sample, true, profile ? &profile->matrix : nullptr, false, true);
+    t.acceleration = V(sample.accel.data());
+    t.spin = (V(sample.gyro.data()) - t.filter.Bias()).norm();
+    t.deviceTime = sample.time;
+    t.clipped = sample.saturated != 0;
     t.received = now;
     t.light = light;
     if (!t.filter.ready) t.anchored = t.holding = false;
+  }
+
+  // Copy data under the observer lock. File I/O runs after releasing it.
+  struct Observation {
+    Q attitude;
+    V acceleration;
+    double spin, time;
+    bool ready, light;
+  };
+  std::optional<Observation> Read(const DeviceId& id, double now) {
+    std::lock_guard lock(mutex_);
+    auto it = tracks_.find(id);
+    if (it == tracks_.end()) return {};
+    const auto& t = it->second;
+    const bool fresh = now - t.received < 0.04;
+    return Observation{t.filter.attitude, t.acceleration, t.spin, t.deviceTime,
+                       fresh && t.filter.ready && !t.clipped, fresh && t.light};
   }
 
   // Returns the source of the output, or nullptr for an unmanaged device.

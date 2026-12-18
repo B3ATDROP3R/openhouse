@@ -1523,6 +1523,7 @@ class Provider : public IServerTrackedDeviceProvider {
     }
     const auto config = lh::platform::FsPath(lh::platform::ConfigDirectory());
     fallback_.reset();
+    comparePositions_ = false;
     if (!replay_) {
       try {
         std::ifstream file(config / "imu-fallback.json");
@@ -1534,6 +1535,7 @@ class Provider : public IServerTrackedDeviceProvider {
             std::map<std::string, imu::GyroProfile> calibration;
             if (profiles) calibration = imu::ReadProfiles(profiles);
             fallback_ = std::make_unique<lh::openvr::ImuFallback>(ids, std::move(calibration));
+            comparePositions_ = settings.value("comparePositions", false);
             Log("IMU fallback enabled for " + std::to_string(ids.size()) + " devices on " + HostName());
           }
         }
@@ -1680,6 +1682,7 @@ class Provider : public IServerTrackedDeviceProvider {
     step("session");
     session_.reset();
     g_recorder.Close();
+    positions_ = {};
     fallback_.reset();
     sources_.clear();
     recording_.clear();
@@ -2014,6 +2017,10 @@ class Provider : public IServerTrackedDeviceProvider {
                                   session_->RoomResets()},
                                  session_->DoormanDongles());
       }
+      if (positions_.is_open() && now >= nextPosition_) {
+        nextPosition_ = now + 0.009;
+        WritePositions(updates, now);
+      }
       for (const auto& u : updates) {
         auto found = devices_.find(u.serial);
         if (found == devices_.end()) continue;
@@ -2154,6 +2161,30 @@ class Provider : public IServerTrackedDeviceProvider {
   std::mutex expectedMutex_;
   std::string expectedControllers_;  // ExpectedControllerType(), from Main for RunFrame
   std::deque<VREvent_t> hapticEvents_;
+  bool comparePositions_ = false;
+  double nextPosition_ = 0, nextFlush_ = 0;
+  std::ofstream positions_;
+  void WritePositions(const std::vector<lh::DeviceUpdate>& updates, double now) {
+    for (const auto& u : updates) {
+      if (!u.connected || !u.enabled || u.role != lh::DeviceRole::Tracker) continue;
+      const auto sample = fallback_->Read(u.serial, now);
+      if (!sample) continue;
+      const auto& p = u.pose;
+      const bool optical = sample->light && p.valid && p.state == lh::TrackingState::Tracking;
+      const auto& q = sample->attitude;
+      positions_ << now << ',' << u.serial << ',' << sample->time << ',' << sample->ready << ',' << optical;
+      for (double x : p.worldFromImu.position) positions_ << ',' << x;
+      for (double x : p.velocity) positions_ << ',' << x;
+      for (double x : p.worldFromImu.orientation) positions_ << ',' << x;
+      positions_ << ',' << q.w() << ',' << q.x() << ',' << q.y() << ',' << q.z();
+      for (int i = 0; i < 3; ++i) positions_ << ',' << sample->acceleration[i];
+      positions_ << ',' << sample->spin << '\n';
+    }
+    if (now >= nextFlush_) {
+      positions_.flush();
+      nextFlush_ = now + 0.1;
+    }
+  }
   std::unique_ptr<lh::openvr::ImuFallback> fallback_;
   std::map<std::string, std::string> sources_;
   bool imuRecording_ = false;
@@ -3121,6 +3152,12 @@ class Provider : public IServerTrackedDeviceProvider {
         if (!ec && session_->SetCapture(dir + "/" + name)) {
           recording_ = dir + "/" + name;
           Log("recording to " + recording_);
+          if (imuRecording_ && comparePositions_) {
+            positions_.open(lh::platform::FsPath(recording_ + ".motion.csv"));
+            positions_.imbue(std::locale::classic());
+            positions_.precision(12);
+            if (!positions_) Log("Cannot record position comparison inputs");
+          }
           // What SteamVR was given alongside (a replay shows what tracking does with the data, this what the user
           // saw); not when LH_CAPTURE already writes it.
           if (!g_recorder.On() && g_recorder.Open(DriverLogFor(recording_))) recorderForRecording_ = true;
@@ -3129,6 +3166,7 @@ class Provider : public IServerTrackedDeviceProvider {
           recordWanted_ = false;
         }
       } else {
+        positions_ = {};
         session_->SetCapture("");
         if (recorderForRecording_) { g_recorder.Close(); recorderForRecording_ = false; }
         Log("recording stopped: " + recording_);

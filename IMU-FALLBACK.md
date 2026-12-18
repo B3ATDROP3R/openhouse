@@ -17,3 +17,19 @@ Leave the devices still for at least three seconds with Lighthouse tracking befo
 Create an empty file named `record-next-imu` in the same configuration directory to request one local session. The next matching live driver startup consumes it and renames it to `record-imu-started`. A driver restart, even before a game opens, counts as a session. Close the runtime to finish. Check the log for recording errors.
 
 The normal raw USB capture and compressed driver pose log cover **all** Openhouse devices, including controller inputs. Keep these files private. On Linux see `~/.local/share/openhouse/recordings`. Source transitions in the compressed JSON lines include the host timestamp, device serial and source (unarmed, optical, imu, recover or offline). They also appear in `logs/openhouse.txt`. The driver's source selection is visible as avatar motion if the game consumes that tracker. There is no in-game status overlay.
+
+## Comparing position estimates on Linux
+
+Position estimation is experimental and runs outside the game. The driver continues to publish the rotation fallback described above. Set `comparePositions` to true in the fallback JSON, list the three body trackers in `devices`, and use the one-session recording marker. A new `.lhraw.motion.csv` records tracker inputs on the monotonic host clock at up to approximately 110 Hz. Each row contains host seconds, serial, device seconds, IMU ready, optical reference available, world IMU position, world velocity, Lighthouse orientation, independent IMU orientation (both wxyz), calibrated acceleration and angular speed.
+
+Build the headless reader with `g++ -std=c++17 -O2 tools/quest_pose.cpp -lopenxr_loader -o quest_pose`. The comparison process requires Python 3, NumPy, pgrep and a headless OpenXR runtime. Start `python3 tools/record_positions.py local.json` before WiVRn. The local JSON contains the following fields.
+
+- `tundras` lists three unique tracker serials.
+- `probe`, `runtime` and `directory` are absolute paths to the pose reader executable, WiVRn OpenXR manifest and Openhouse recordings directory.
+- `armed` is the Unix time when recording was requested. Use a fresh value per run.
+
+Keep the trackers still for IMU initialization. Then stand upright for two seconds with two trackers on the feet and one on the hip. The model infers roles by height, learns each foot's resting tracker height and approximates leg reach. It does not distinguish left from right. Walk upright with Lighthouse visibility so horizontal head and hip motion can establish the yaw between coordinate systems. Only actively tracked, recent headset samples are eligible. A reference-space reset or jump restarts alignment.
+
+The `.quest.csv` rows contain monotonic seconds, reference-space epoch, local XYZ in metres and position tracking flag. The `.estimates.csv` file compares holding, velocity decay, damped acceleration integration for 450 ms, headset displacement and a constrained body estimate. The latter includes a simple low-motion foot lock, floor limit and hip-to-foot reach limit. Each tracker starts a new prediction window from an available optical reference after three seconds. Estimates continue through optical loss while samples remain usable. Reference columns stay blank during loss. Compare aligned windows separately from those without headset support. The optical reference is the Lighthouse solver output, which itself uses IMU data.
+
+Use `python3 tools/position_report.py FILE.estimates.csv` for errors by time interval and method. To recompute from saved inputs, run `python3 tools/record_positions.py local.json --replay FILE.lhraw.motion.csv` with its matching `.quest.csv` alongside it. Replay creates a new `.replay.csv` and refuses to overwrite it. Keep recordings and local configuration private.
