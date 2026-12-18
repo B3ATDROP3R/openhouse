@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { WS_OFF, WS_MONITOR, WS_DRIVE, WS_TRACK, WS_FULL, WS_RF1 };
+enum { WS_OFF, WS_MONITOR, WS_DRIVE, WS_TRACK, WS_FULL, WS_RF1, WS_HYBRID };
 typedef struct {
   uint32_t last, interval, samples, rejected, trims;
   int32_t error;
@@ -14,7 +14,7 @@ typedef struct {
 static inline int wire_allowed(unsigned id, unsigned mode)
 {
   if (mode == WS_OFF) return 1;
-  if (mode == WS_FULL || mode == WS_RF1) return id == 1 || id == 3 || id == 4;
+  if (mode == WS_FULL || mode == WS_RF1 || mode == WS_HYBRID) return id == 1 || id == 3 || id == 4;
   if (mode == WS_DRIVE) return id == 1;
   return (mode == WS_MONITOR || mode == WS_TRACK) && (id == 3 || id == 4);
 }
@@ -72,4 +72,20 @@ static inline int32_t wire_phase(uint32_t start, uint32_t edge, uint32_t previou
   if (m < -p / 2) m += p;
   if (m >= p / 2) m -= p;
   return m;
+}
+
+#define WS_SAVE 0xa5u
+#define WS_MAGIC 0x33575348u
+#define WS_FAIL_MS 1200u
+static inline int wire_group_ok(unsigned id, uint32_t own, uint32_t master, uint32_t backup)
+{
+  return wire_allowed(id, WS_HYBRID) && master && backup && master != backup &&
+         wire_source_ok(id, own, master) && ((id == 3) == (own == backup));
+}
+
+static inline int wire_agrees(int32_t phase, int32_t rf, uint32_t period)
+{
+  int32_t d = (phase - rf) % (int32_t)period;
+  if (d < 0) d = -d;
+  return d <= 48 || (uint32_t)d + 48 >= period;
 }

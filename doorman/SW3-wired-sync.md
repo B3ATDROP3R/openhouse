@@ -1,8 +1,52 @@
 # SW3 wired phase tracking — bench experiment
 
 Based on B3ATDROP3R/openhouse tundra-syncing at f02dfd3. Only board 24
-(nekovr_sync) is enabled. All modes reset to off on reboot. The USB tool
+(nekovr_sync) is enabled. The default at boot is off until hybrid is saved. The USB tool
 uses Linux hidraw and Python 3 with no third-party modules.
+
+## Hybrid with RF backup (v3)
+
+In Dongle Manager select the **Multi Receiver** and open **Overview**.
+Under **SW3 wired sync**, choose **Enable hybrid** or **Disable wired sync**.
+Both commands save the selection on the receiver. The firmware identifies
+the three radios by hardware strap (1, 3, 4). USB port numbers may differ.
+The panel groups radios by physical hub and requires three compatible mains
+with distinct network addresses. Check each row after saving. Writes are
+per radio. If a radio disconnects during setup, reconnect it and apply the
+selection again. Avoid unplugging during a save. The existing pairing page
+holds an appended record and a page erase briefly interrupts polling.
+Changing modes does not change channel policy.
+
+From the checkout root, replace HUB with the path from status.
+
+    python3 doorman/tools/sw3_sync.py status
+    python3 doorman/tools/sw3_sync.py hybrid --hub HUB --save --seconds 10
+    python3 doorman/tools/sw3_sync.py off --hub HUB --save
+
+Without `--save`, CLI changes last until reboot. Only `hybrid` and `off`
+support saving. The original hybrid experiment is still called `track`.
+
+- ID 1 leads the RF schedule and is the only output on P1.05. IDs 3 and
+  4 use wired phase after three acceptable captures. They reject spacing
+  errors over 12 us and phase errors over 64 us. A fresh RF beacon checks
+  the wired phase against the RF schedule with a 48 us tolerance.
+- With missing or rejected edges, RF anchors correct timing while the wire
+  reacquires. RF correction counts can rise even on a healthy receiver,
+  especially on startup or a schedule change. They count beacon corrections,
+  not disconnects. A wire fault alone leaves ID 1 leading.
+- After 1.2 seconds without a valid primary JOIN, ID 3 leads by RF and
+  ID 4 follows. The backup periodically scans for ID 1. Two primary JOINs
+  within 400 ms restore the primary schedule. Reacquisition can take several
+  seconds and scans can interrupt polls. No other pin becomes an output.
+  Timing failover cannot transfer devices paired to a missing radio.
+- Firmware 0x0058 alone does not identify this build. Command 0x45
+  reply data byte 51 must equal 3. Mode 6 carries the primary and backup
+  network bases at request bytes 5 and 9 (little endian, command at 0).
+  Byte 13 equal to 0xA5 requests a save in modes 0 and 6. Reply offsets
+  52–54 indicate saved hybrid, backup active and pending save. A 32-bit
+  failover count starts at 55 and a 16-bit disagreement count at 59.
+  Telemetry resets on mode changes. Older firmware can erase the appended
+  settings if it writes the pairing page.
 
 ## Radio 1 as master
 
@@ -15,7 +59,7 @@ the same hub for every command and keep fixed channel groups enabled.
     python3 doorman/tools/sw3_sync.py off --hub HUB
 
 The time limit controls status polling only. The last command restores
-normal RF leader election. Power cycling also clears the selection.
+normal RF leader election. Power cycling restores the saved selection.
 
 - `off` leaves Doorman's ordinary RF sync running.
 - `rf1` forces ID 1 to lead by RF with the wire inactive.
@@ -26,7 +70,7 @@ normal RF leader election. Power cycling also clears the selection.
   After three periods without a usable capture, RF can correct phase again.
   RF JOINs still establish the schedule, announce period changes and label
   the eight beacon turns. This mode requires working RF between radios.
-  Use three mains with RF sync enabled. Both fixed-leader modes suppress
+  Use three mains with RF sync enabled. All fixed-leader modes suppress
   automatic repeater selection while active.
 
 Check that RF roles are lead/follow/follow for IDs 1/3/4 and that all
@@ -100,7 +144,7 @@ Do not substitute them for one another. No flashing is part of these tests.
    alone do not prove a signal. Stop if edges are absent or incompatible.
    Grid indicates recent agreement, not proof that correction ran.
    Trims counts applied adjustments. Status polling ends without changing
-   the selected mode. Unplugging resets all three radios if control fails.
+   the selected mode. Rebooting loads the last saved setting.
 5. Repeat the off measurement. Compare per-radio loss, poll rate, RF
    resyncs and tracking dropouts. An unchanged loss rate with good
    alignment suggests looking at RF interference or channel allocation.

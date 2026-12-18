@@ -63,6 +63,40 @@ class Control(unittest.TestCase):
         self.assertEqual(command.call_args_list, [call(13, 5, 3, 11), call(11, 0, 1),
                                                  call(13, 0, 3), call(14, 0, 4)])
 
+    @patch.object(sw.time, 'sleep')
+    @patch.object(sw, '_exchange')
+    def test_save_hybrid(self, exchange, sleep):
+        saved = set()
+        def simulate(fd, mode=255, expected=0, root=0, backup=0, save=False):
+            if mode != 255:
+                self.assertEqual(expected, fd - 10)
+                self.assertTrue(save)
+                if mode == 6:
+                    self.assertEqual((root, backup), (11, 13))
+                    saved.add(fd)
+                else:
+                    self.assertEqual((mode, root, backup), (0, 0, 0))
+                    saved.discard(fd)
+            data = bytearray(61)
+            sw.struct.pack_into('<II', data, 30, fd, root)
+            data[50:53] = bytes([2, 3, fd in saved])
+            return data
+        exchange.side_effect = simulate
+        sw.configure(self.radios, 'hybrid', True)
+        self.assertEqual(saved, {11, 13, 14})
+        sw.configure(self.radios, 'off', True)
+        self.assertFalse(saved)
+        with self.assertRaises(ValueError):
+            sw.configure(self.radios, 'rf1', True)
+        with self.assertRaises(ValueError):
+            sw.configure(self.radios[:2], 'hybrid', True)
+
+    @patch.object(sw, '_exchange', return_value=bytes(61))
+    def test_legacy_firmware(self, exchange):
+        with self.assertRaises(OSError):
+            sw.configure(self.radios, 'hybrid')
+        exchange.assert_called_once_with(11)
+
     @patch.object(sw.secrets, 'randbelow', return_value=0)
     @patch.object(sw.select, 'select', return_value=([11], [], []))
     @patch.object(sw.os, 'read')

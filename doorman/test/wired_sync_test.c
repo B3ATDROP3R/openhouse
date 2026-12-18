@@ -10,7 +10,8 @@ int main(void)
     assert(wire_allowed(i, WS_TRACK) == (i == 3 || i == 4));
     assert(wire_allowed(i, WS_FULL) == (i == 1 || i == 3 || i == 4));
     assert(wire_allowed(i, WS_RF1) == wire_allowed(i, WS_FULL));
-    assert(!wire_allowed(i, 6));
+    assert(wire_allowed(i, WS_HYBRID) == wire_allowed(i, WS_FULL));
+    assert(!wire_allowed(i, 7));
   }
   assert(wire_source_ok(1, 42, 42) && wire_source_ok(3, 1, 42));
   assert(!wire_source_ok(1, 1, 42) && !wire_source_ok(4, 42, 42));
@@ -20,6 +21,16 @@ int main(void)
     assert(wire_phase(1500u + e, edge, 2000, 1900) == e);
     assert(wire_phase(3500u + e, edge, 2000, 2000) == e);
   }
+  assert(wire_group_ok(1, 17, 17, 3));
+  assert(wire_group_ok(3, 3, 17, 3));
+  assert(wire_group_ok(4, 4, 17, 3));
+  assert(!wire_group_ok(4, 3, 17, 3));
+  assert(!wire_group_ok(3, 3, 3, 3));
+  assert(!wire_group_ok(2, 2, 17, 3));
+  assert(!wire_group_ok(1, 17, 17, 0));
+  assert(wire_agrees(-5, 1992, 2000));
+  assert(wire_agrees(8, -40, 2000));
+  assert(!wire_agrees(8, -41, 2000));
   wire_state s = {0};
   unsigned p = 2000, t = 0u - 2*p;
   for (int i = 0; i < 4; i++, t += p)
