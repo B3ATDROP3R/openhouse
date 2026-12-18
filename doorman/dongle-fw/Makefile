@@ -78,17 +78,8 @@ build/doorman_dongle_$(1).elf: Makefile build/board_$(1).h src/stub.c src/banks.
 endef
 $(foreach v,$(BANKED),$(eval $(call variant,$(v))))
 
-# Reuse the nekovr_sync bank layout. Its board ID alone cannot identify SW3 wiring.
-# Keep this opt-in target out of the normal images and distribution zips.
-soc_sw3 = $(soc_nekovr_sync)
-layout_sw3 = $(layout_nekovr_sync)
-stub_sw3 = $(stub_nekovr_sync)
-pack_sw3 = $(pack_nekovr_sync)
-build/board_sw3.h: build/board_nekovr_sync.h Makefile
-	@printf '%s\n' '#include "board_nekovr_sync.h"' '#define BOARD_SW3 1' > $@
-$(eval $(call variant,sw3))
 .PHONY: sw3
-sw3: build/doorman_dongle_sw3.bin build/doorman_dongle_sw3_a.bin build/doorman_dongle_sw3_b.bin
+sw3: build/zips/sw3.zip
 
 # One zip per shipped board (and the Valve radios): build/zips/<name>.zip, what the packages carry in
 # firmwares/dongle/ (../tools/boards.py zip: board.json, the install image, the two bank images).
@@ -110,7 +101,7 @@ build/doorman_dongle_$(1).bin: build/doorman_dongle_$(1).elf
 	$$(OBJCOPY) -O binary $$< $$@
 	truncate -s %4 $$@
 endef
-$(foreach v,$(VALVE_RADIOS) sw3,$(eval $(call valve_image,$(v))))
+$(foreach v,$(VALVE_RADIOS),$(eval $(call valve_image,$(v))))
 idx: build/zips/idx.zip
 nekovr: build/zips/nekovr.zip
 

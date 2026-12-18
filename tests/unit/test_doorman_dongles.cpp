@@ -756,7 +756,7 @@ TEST_F(Doorman, TwoDonglesSplitTheChannelsAndOneLeftGetsThemAllBack) {
 uint8_t LastSeq(const std::string& path, uint8_t cmd);
 
 struct Sw3 : Doorman {
-  void OpenGroup(bool fixed) {
+  void OpenGroup(bool fixed, int board = 25) {
     lh::DoormanChannelPolicy policy;
     policy.stableMultiReceiver = fixed;
     transport->SetDoormanChannelPolicy(policy);
@@ -765,7 +765,7 @@ struct Sw3 : Doorman {
     Plug("C", L"TESTC");
     Step();
     auto info = Info(0x0058);
-    info[60] = 24;
+    info[60] = board;
     for (auto path : {"A0", "B0", "C0"}) Queue(path, info);
     Step();
     Step();
@@ -795,7 +795,8 @@ struct Sw3 : Doorman {
 };
 
 TEST_F(Sw3, Board24AloneDoesNotChangeChannelPlanning) {
-  OpenGroup(true);
+  OpenGroup(true, 24);
+  SyncGroup();
   Queue("A0", Live(1));
   Queue("B0", Live(1));
   Step();

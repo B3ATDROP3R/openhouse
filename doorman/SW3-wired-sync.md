@@ -5,18 +5,30 @@ P1.05 line. USB radio numbers can differ from those IDs. Board number 24 alone
 doesn't identify this wiring. Don't install these images on NekoVR receivers or
 other hardware with unverified wiring.
 
-## Build and enable
+## Install from Doorman Firmware Updater
 
-Run `make -C doorman/dongle-fw sw3` with the usual dongle firmware toolchain.
-The install image and bank images are in `doorman/dongle-fw/build/` as
-`doorman_dongle_sw3.bin`, `doorman_dongle_sw3_a.bin` and `doorman_dongle_sw3_b.bin`.
-The regular build and updater packages omit these images.
+This path is for an SW3 already running the two-bank Doorman **Multi Receiver
+(Valve VR Radio)** firmware (board 24). It does not convert factory firmware.
+The tested SW3 uses a 1A40:0101 hub with radios on USB ports 1, 2 and 4.
+The hub and ports help narrow down the choice but cannot prove the wiring.
 
-Use matching SW3 firmware on all three radios and the accompanying Dongle Manager.
-The manager checks the SW3 signature in the normal sync status reply before
-requesting wired status. Earlier experimental builds lack this signature.
+1. Use a package that includes the updated Doorman Firmware Updater,
+   Dongle Manager, driver and `firmwares/dongle/sw3.zip`.
+2. Open the updater manually and select the receiver. With all three main
+   radios connected, choose **Install Tundra SW3 firmware...** under **Radios**.
+3. Check the receiver and radio serials. Only confirm **Install on this SW3**
+   on a Tundra SW3. This writes the inactive banks and leaves paired device
+   firmware alone. Wait for all three radios to return as **Tundra SW3**.
+   If interrupted, reconnect the receiver and repeat to finish the remaining radios.
+4. Use **Update** for future releases. The updater selects `sw3.zip` by board
+   ID 25. Normal updates on board 24 continue to use `nekovr_sync.zip`.
 
-On the receiver page, select **Wired sync** with all three radios in their
+For a local build run `make -C doorman/dongle-fw sw3`. The package is
+`doorman/dongle-fw/build/zips/sw3.zip`. It also builds with the other boards.
+
+## Enable wired sync
+
+In Dongle Manager, on the receiver page, select **Wired sync** with all three radios in their
 normal main role. The setting defaults to off and is saved on each radio.
 Check all three cards after a restart. If a write fails, reconnect all three
 radios and retry. Clear the checkbox to return to standard RF sync.

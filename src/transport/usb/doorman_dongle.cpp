@@ -858,7 +858,7 @@ void DoormanDongle::OnReport(double t, const uint8_t* r, int n, bool last) {
     // Use the existing sync poll. Board 24 also covers other multi-receivers.
     uint32_t master = 0, base = 0;
     int id = 0;
-    if (r[2] == 0 && n >= 3 + 47 && board_ == 24 && std::memcmp(d + 34, "SW3\1", 4) == 0) {
+    if (r[2] == 0 && n >= 3 + 47 && board_ == 25 && std::memcmp(d + 34, "SW3\1", 4) == 0) {
       id = d[38];
       std::memcpy(&master, d + 39, 4);
       std::memcpy(&base, d + 43, 4);

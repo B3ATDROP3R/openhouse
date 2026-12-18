@@ -120,13 +120,15 @@ struct DongleState {
   // Behind a NekoVR receiver's hub: the hub (its instance id) and the radio's port on it, its number ("Radio 3").
   std::string hub;
   int hubPort = 0;
+  bool tundraHub = false;
   struct WiredSync {
     int id = 0, mode = 0, grid = 0, role = 0;
     uint32_t base = 0, root = 0, used = 0, fallback = 0, failures = 0;
     bool saved = false, backup = false, pending = false;
   } wire;
   int syncMode = -1, syncRank = 0, syncPeers = 0;   // in step: -1 unknown, 0 on its own, 1 leading, 2 following (cmd 0x44)
-  bool ReceiverRadio() const { return hubPort > 0 && SingleImageRadio(); }   // one of a NekoVR receiver's radios
+  bool Sw3Radio() const { return FirmwareBoard() == lh::doorman_boards::Named("sw3"); }
+  bool ReceiverRadio() const { return hubPort > 0 && (SingleImageRadio() || Sw3Radio()); }
   void ReadBoardInfo(const std::array<uint8_t, 61>& info) {
     softdeviceVariant = info[6] != 0;
     board = info[57];
@@ -289,7 +291,7 @@ class Dongle {
   void Identify(int slot, Done done);           // read its config over the radio for its name
   // Read unnamed devices' configs by itself (off while the driver runs: it names them).
   void SetAutoIdentify(bool on) { autoIdentify_ = on; }
-  void SetHub(const std::string& hub, int port);   // where it sits on a NekoVR receiver (DongleManager's scan)
+  void SetHub(const std::string& hub, int port, bool tundraHub);   // where it sits on a NekoVR receiver (DongleManager's scan)
   // RSSI over 2400..2480 MHz (pauses the link ~0.2 s per pass; multi-pass inserts safe gaps when devices are active).
   void Scan(Done done, int passes = 1);
   // Continuous channel diagnostics (debug mode): collects unbounded loss/auto-drop and optional RF sweeps.
@@ -473,7 +475,7 @@ class DongleManager {
   const std::vector<std::shared_ptr<Dongle>>& Dongles() const { return dongles_; }
 
  private:
-  struct Found { std::array<std::string, kInterfaces> paths; std::string serial, hub; int hubPort = 0; };
+  struct Found { std::array<std::string, kInterfaces> paths; std::string serial, hub; int hubPort = 0; bool tundraHub = false; };
   void Scan();  // background thread: uses zero-I/O ListHid on Windows via ScanDoormanDongles()
 
   std::vector<std::shared_ptr<Dongle>> dongles_;

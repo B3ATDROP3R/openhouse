@@ -88,10 +88,11 @@ void Dongle::Queue(std::function<void()> action) {
   actions_.push_back(std::move(action));
 }
 
-void Dongle::SetHub(const std::string& hub, int port) {
+void Dongle::SetHub(const std::string& hub, int port, bool tundraHub) {
   std::lock_guard lock(mutex_);
   state_.hub = hub;
   state_.hubPort = port;
+  state_.tundraHub = tundraHub;
 }
 
 void Dongle::SetNickname(int slot, const std::string& name) {
@@ -382,7 +383,7 @@ void Dongle::Poll(double now) {
       const uint8_t read = 0;
       if (Command(0x44, &read, 1, &r) && r.data.size() >= 21) {
         std::lock_guard lock(mutex_);
-        sw3 = r.status == 0 && state_.board == 24 && std::memcmp(r.data.data() + 34, "SW3\1", 4) == 0;
+        sw3 = r.status == 0 && state_.Sw3Radio() && std::memcmp(r.data.data() + 34, "SW3\1", 4) == 0;
         state_.syncMode = r.data[0];
         state_.syncRank = r.data[1];
         state_.syncPeers = r.data[20];
@@ -1671,7 +1672,7 @@ void DongleManager::Scan() {
       Found f;
       f.paths = d.paths;
       f.serial = d.serial;
-      f.hubPort = lh::dfu::NekoVrHubPort(0x6767, 0x0727, d.serial, &f.hub);   // (on a NekoVR receiver: its radio number)
+      f.hubPort = lh::dfu::NekoVrHubPort(0x6767, 0x0727, d.serial, &f.hub, &f.tundraHub);   // (on a NekoVR receiver: its radio number)
       found.push_back(std::move(f));
     }
     {
@@ -1704,11 +1705,11 @@ void DongleManager::Poll(double) {
           DropLater(std::move(x));
           x = std::make_shared<Dongle>(f.paths, f.serial);
         }
-        x->SetHub(f.hub, f.hubPort);
+        x->SetHub(f.hub, f.hubPort, f.tundraHub);
       }
     if (!have) {
       dongles_.push_back(std::make_shared<Dongle>(f.paths, f.serial));
-      dongles_.back()->SetHub(f.hub, f.hubPort);
+      dongles_.back()->SetHub(f.hub, f.hubPort, f.tundraHub);
     }
   }
 }

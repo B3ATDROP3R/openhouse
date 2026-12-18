@@ -180,7 +180,7 @@ static void pairs_load(void)
   }
   kx_issued = plist.kx_reserved;                            /* (epochs reserved before a reset are skipped) */
   r->flags &= ROLE_F_NO_AUTO | ROLE_F_DEFAULTED | ROLE_F_LAT_MASK;
-  role_defaults(BOARD_NEKO_RADIO);
+  role_defaults(BOARD_NEKO_RADIO || BOARD_SW3);
   /* a repeater without a main (main_base 0) picks one itself */
   for (int k = 0; k < DML_SLOTS; k++) slot_ent[k] = -1;
   if (listed) {
