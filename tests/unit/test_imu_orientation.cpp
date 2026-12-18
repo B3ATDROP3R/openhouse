@@ -30,9 +30,30 @@ TEST(ImuOrientation, MovementAndDiscontinuitiesRequireStillness) {
   for (int i = 2051; i <= 3050; ++i) f.Add(Sample(i * 0.004));
   ASSERT_TRUE(f.ready);
   auto clipped = Sample(12.204);
-  clipped.saturated = 1;
+  clipped.saturated = 8;
   f.Add(clipped);
   EXPECT_FALSE(f.ready);
+}
+
+TEST(ImuOrientation, AccelClippingPreservesGyroButPreventsCalibration) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1000; ++i) {
+    auto s = Sample(i * 0.004);
+    s.saturated = 2;
+    f.Add(s);
+  }
+  EXPECT_FALSE(f.ready);
+  for (int i = 1001; i <= 2500; ++i) f.Add(Sample(i * 0.004));
+  ASSERT_TRUE(f.Learning());
+  for (int i = 2501; i <= 2750; ++i) {
+    auto s = Sample(i * 0.004, 0.25);
+    s.accel = {9.81, 0, 0};
+    s.saturated = 1;
+    f.Add(s);
+  }
+  ASSERT_TRUE(f.ready);
+  EXPECT_FALSE(f.Learning());
+  EXPECT_NEAR(f.attitude.angularDistance(Q(Eigen::AngleAxisd(0.2495, V::UnitY()))), 0, 1e-9);
 }
 
 TEST(ImuOrientation, LearnsSmallBiasWithoutChangingPastHeading) {
@@ -90,7 +111,7 @@ TEST(ImuOrientation, GyroProfileCorrectsRatesAfterBiasOnlyForMatchingSerial) {
   Eigen::Matrix3d matrix = Eigen::Matrix3d::Identity();
   matrix(1,1) = 1.01;
   matrix(2,1) = -0.012;
-  comparison.calibration.emplace("left", matrix);
+  comparison.calibration.emplace("left", imu::GyroProfile{matrix});
   for (auto id : {"left", "right"}) {
     for (int i = 0; i <= 1000; ++i) comparison.Add(id, Sample(i * 0.004), {});
     for (int i = 1001; i <= 1250; ++i) comparison.Add(id, Sample(i * 0.004, 1), {});
@@ -106,6 +127,25 @@ TEST(ImuOrientation, GyroProfileCorrectsRatesAfterBiasOnlyForMatchingSerial) {
   EXPECT_FALSE(left.filter.ready);
   ASSERT_TRUE(left.gyroMatrix.has_value());
   EXPECT_TRUE(left.gyroMatrix->isApprox(matrix));
+}
+
+TEST(ImuOrientation, DelayShiftsOnlyTheBufferedComparison) {
+  imu::Track delayed, baseline;
+  delayed.delaySeconds = 0.003;
+  for (int i = 0; i <= 3750; ++i) {
+    const double t = i * 0.004;
+    auto s = Sample(t, i > 3500 ? 1 : 0);
+    const double angle = std::max(0.0, t - 0.022 + 0.003 - 14.002);
+    imu::Ref ref{t - 0.022, Q(Eigen::AngleAxisd(angle, V::UnitY()))};
+    delayed.Add(s, ref);
+    baseline.Add(s, ref);
+  }
+  ASSERT_TRUE(delayed.comparing);
+  EXPECT_NEAR(delayed.angle, 0, 1e-8);
+  EXPECT_NEAR(baseline.angle, 0.003 * imu::degrees, 1e-8);
+  EXPECT_NEAR(delayed.filter.attitude.angularDistance(baseline.filter.attitude), 0, 1e-10);
+  delayed.Add(Sample(15.004, 1), imu::Ref{15.003, Q::Identity()});
+  EXPECT_FALSE(delayed.comparing);  // no extrapolation
 }
 
 TEST(ImuOrientation, MatchBufferedPoseAndPreserveDriftThroughBlackout) {

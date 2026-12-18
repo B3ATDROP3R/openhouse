@@ -16,8 +16,9 @@ models in place. This diagnostic does not publish poses to SteamVR.
 The IMU estimate starts with the mean gyro bias, integrates angular velocity
 at the midpoint and uses gravity to correct tilt. It works in the dark with arbitrary starting heading.
 Yaw is unconstrained. Slow movement during startup can bias the estimate.
-Clipping, invalid samples, backwards timestamps and gaps over 100 ms restart
-calibration. Accelerometer feedback can mistake sustained acceleration for tilt.
+Gyro clipping, invalid samples, backwards timestamps and gaps over 100 ms restart
+calibration. Accelerometer clipping suspends tilt feedback and bias learning while
+valid gyro samples continue to integrate. Accelerometer feedback can mistake sustained acceleration for tilt.
 
 ## Automatic gyro bias
 
@@ -105,3 +106,32 @@ replay and reference options and separate CSV files. Check both movement
 error and residual yaw after setting the device down. Discard fits that fail
 to generalize. The coefficients are empirical and can include effects of
 sampling and optical tracking as well as sensor errors.
+
+## Refining clock alignment and integrated rotation
+
+For each training run, pair **imu.csv** from lhcapture with the optical-only
+lhviz log from that exact recording. Use multiple motion sequences, one
+continuous alignment per run, all axes, and an initial still period long
+enough to establish tracking. The fitter rejects clipped training data.
+Reserve another run for validation.
+
+```sh
+cmake --build build --target lh_gyro_replay
+python3 tools/refine_gyro.py build/lh_gyro_replay.so profile.json LHR-XXXXXXXX refined.json \
+  --capture first/imu.csv first-optical.csv --capture second/imu.csv second-optical.csv
+lhviz --imu --gyro-profile refined.json
+```
+
+Use the module path for your platform. This optional NumPy tool loads the
+locally built module to run the viewer's estimator at the full sample rate.
+It uses small perturbations to estimate how each coefficient and a constant
+delay affect orientation throughout motion, and fits both with a robust loss.
+The output maps the serial to an object containing matrix and delay_ms.
+Older matrix-only profiles have zero delay.
+
+A positive delay means a sample reports motion sensed earlier. The viewer
+subtracts the delay from buffered orientation timestamps before interpolating
+at a reference time. This does not change integration intervals, extrapolate
+future poses, or correct accumulated yaw. The local quaternion in the CSV
+is still indexed by the original sample time. The fitted offset is relative
+to the particular reference pipeline and can include reference latency.

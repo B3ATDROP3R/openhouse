@@ -222,7 +222,11 @@ int main(int argc, char** argv) {
       std::ifstream input(gyroFile);
       const auto profiles = nlohmann::json::parse(input);
       if (!profiles.is_object() || profiles.empty()) throw std::runtime_error("expected serial to matrix mapping");
-      for (const auto& [serial, rows] : profiles.items()) {
+      for (const auto& [serial, entry] : profiles.items()) {
+        const auto& rows = entry.is_object() ? entry.at("matrix") : entry;
+        const double delayMs = entry.is_object() ? entry.value("delay_ms", 0.0) : 0.0;
+        if (!std::isfinite(delayMs) || std::abs(delayMs) > 10)
+          throw std::runtime_error("gyro delay must be within 10 ms of the sample timestamp");
         if (serial.empty() || !rows.is_array() || rows.size() != 3)
           throw std::runtime_error("expected a serial and three rows");
         Eigen::Matrix3d matrix;
@@ -232,7 +236,7 @@ int main(int argc, char** argv) {
         }
         if (!matrix.allFinite() || (matrix - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() > 0.05)
           throw std::runtime_error("expected a near-identity matrix (maximum coefficient change 0.05)");
-        comparison.calibration.emplace(serial, matrix);
+        comparison.calibration.emplace(serial, imu::GyroProfile{matrix, delayMs / 1000});
       }
     } catch (const std::exception& e) {
       fprintf(stderr, "Invalid gyro profile %s: %s\n", gyroFile.c_str(), e.what());

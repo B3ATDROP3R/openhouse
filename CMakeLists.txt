@@ -187,6 +187,12 @@ if(LH_BUILD_USB)
 
   if(LH_BUILD_TOOLS)
     # liblh's code is built in (as in the driver), so the tool runs on its own.
+    # Optional offline calibration helper loaded by tools/refine_gyro.py.
+    add_library(lh_gyro_replay MODULE EXCLUDE_FROM_ALL tools/gyro_replay.cpp)
+    target_include_directories(lh_gyro_replay PRIVATE src include)
+    target_link_libraries(lh_gyro_replay PRIVATE Eigen3::Eigen)
+    set_target_properties(lh_gyro_replay PROPERTIES PREFIX "" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
     add_executable(lhtool apps/lhtool/main.cpp $<TARGET_OBJECTS:lh_runtime>)
     target_include_directories(lhtool PRIVATE include src)
     target_link_libraries(lhtool PRIVATE lh_usb lh_tracking Ceres::ceres Eigen3::Eigen nlohmann_json::nlohmann_json)

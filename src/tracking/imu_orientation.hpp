@@ -20,7 +20,10 @@ class ImuOrientation {
 
   void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr) {
     const Vec a(s.accel.data()), w(s.gyro.data());
-    if (!std::isfinite(s.time) || !a.allFinite() || !w.allFinite() || s.saturated) {
+    // Accel clipping invalidates gravity and rest detection, but a valid gyro
+    // still carries the entire rotation through a high-acceleration swing.
+    const bool accelClipped = (s.saturated & 7u) != 0;
+    if (!std::isfinite(s.time) || !a.allFinite() || !w.allFinite() || (s.saturated & ~7u)) {
       *this = {};
       return;
     }
@@ -31,7 +34,7 @@ class ImuOrientation {
     lastTime_ = s.time;
     const double gravityError = std::abs(a.norm() - 9.81);
     if (!ready) {
-      if (w.norm() > 0.06 || gravityError > 0.5 ||
+      if (accelClipped || w.norm() > 0.06 || gravityError > 0.5 ||
           (count_ && ((a - accelMean_).norm() > 0.35 || (w - bias_).norm() > 0.025))) {
         count_ = 0;
         return;
@@ -47,13 +50,13 @@ class ImuOrientation {
       ready = true;
       return;
     }
-    if (adaptive) ObserveRest(a, w, dt);
+    if (adaptive && !accelClipped) ObserveRest(a, w, dt);
     else ClearWindow();
     Vec rate = (prev_ + w) * 0.5 - bias_;
     if (gyroMatrix) rate = *gyroMatrix * rate;  // calibrated sensor axes, after raw bias removal
     prev_ = w;
     // Correct only tilt. Suppress accelerometer feedback during fast motion.
-    if (gravityError < 0.35 && rate.norm() < 0.5)
+    if (!accelClipped && gravityError < 0.35 && rate.norm() < 0.5)
       rate += 0.8 * a.normalized().cross(attitude.conjugate() * Vec::UnitY());
     const double speed = rate.norm();
     if (speed > 1e-10)

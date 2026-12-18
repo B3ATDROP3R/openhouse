@@ -15,9 +15,15 @@ using Clock = std::chrono::steady_clock;
 using Ref = lh::runtime::OpticalReference;
 constexpr double degrees = 180.0 / 3.141592653589793;
 
+struct GyroProfile {
+  Eigen::Matrix3d matrix;
+  double delaySeconds = 0;
+};
+
 struct Track {
   lh::ImuOrientation filter;
   std::optional<Eigen::Matrix3d> gyroMatrix;
+  double delaySeconds = 0;
   std::deque<Ref> history;
   Q alignment = Q::Identity(), optical = Q::Identity(), matched = Q::Identity();
   Clock::time_point received;
@@ -47,10 +53,12 @@ struct Track {
       nextLog = s.time;
       return;
     }
-    history.push_back({s.time, filter.attitude});
+    // A delayed sensor reports a rotation that occurred earlier. Keep the
+    // original sample clock for integration and shift only the pose history.
+    history.push_back({s.time - delaySeconds, filter.attitude});
     while (history.size() > 1 && history[1].time < s.time - 0.5) history.pop_front();
     comparing = false;
-    if (!ref || ref->time < history.front().time || ref->time > s.time ||
+    if (!ref || ref->time < history.front().time || ref->time > history.back().time ||
         s.time - ref->time > 0.25) return;
     // Lighthouse processes buffered events. Interpolate in device time.
     while (history.size() > 1 && history[1].time <= ref->time) history.pop_front();
@@ -92,7 +100,7 @@ struct Track {
 struct Comparison {
   std::mutex mutex;
   std::map<std::string, Track> tracks;
-  std::map<std::string, Eigen::Matrix3d> calibration;
+  std::map<std::string, GyroProfile> calibration;
   std::ofstream csv;
   size_t rows = 0;
   bool adaptive = true;
@@ -103,7 +111,10 @@ struct Comparison {
     auto& t = it->second;
     if (inserted) {
       auto profile = calibration.find(id);
-      if (profile != calibration.end()) t.gyroMatrix = profile->second;
+      if (profile != calibration.end()) {
+        t.gyroMatrix = profile->second.matrix;
+        t.delaySeconds = profile->second.delaySeconds;
+      }
     }
     t.Add(s, ref, adaptive);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
