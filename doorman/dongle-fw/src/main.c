@@ -411,7 +411,7 @@ static int handle(const uint8_t *in, uint16_t len, uint8_t *out, uint8_t *action
     case CMD_RADIO_RSSI_SCAN: if (len < 3) st = ST_BAD_ARG; break;   /* runs between cycles */
     default:
 #if BOARD_NEKO_SYNC
-        if (in[0] == 0x45 && len < 5) { st = ST_BAD_ARG; break; }
+        if (in[0] == 0x45 && (len < 5 || (in[2] != 0xff && in[2] >= 4 && len < 9))) { st = ST_BAD_ARG; break; }
 #endif
         if (!link_cmd(in, d, &st)) st = ST_BAD_CMD;
     }

@@ -4,7 +4,45 @@ Based on B3ATDROP3R/openhouse tundra-syncing at f02dfd3. Only board 24
 (nekovr_sync) is enabled. All modes reset to off on reboot. The USB tool
 uses Linux hidraw and Python 3 with no third-party modules.
 
-## What changed from the proposed patch
+## Radio 1 as master
+
+The new modes require the extended 0x45 reply on all three radios. Use
+the same hub for every command and keep fixed channel groups enabled.
+
+    python3 doorman/tools/sw3_sync.py off --hub HUB
+    python3 doorman/tools/sw3_sync.py rf1 --hub HUB --seconds 15
+    python3 doorman/tools/sw3_sync.py full --hub HUB --seconds 15
+    python3 doorman/tools/sw3_sync.py off --hub HUB
+
+The time limit controls status polling only. The last command restores
+normal RF leader election. Power cycling also clears the selection.
+
+- `off` leaves Doorman's ordinary RF sync running.
+- `rf1` forces ID 1 to lead by RF with the wire inactive.
+- `full` keeps the same leader and uses the wire for cycle phase. ID 1
+  toggles P1.05 at cycle start + 240 us. IDs 3 and 4 subtract that delay
+  and project the last edge forward by the preceding period. The phase
+  error adjusts the next start. A missed edge lets the clock coast.
+  After three periods without a usable capture, RF can correct phase again.
+  RF JOINs still establish the schedule, announce period changes and label
+  the eight beacon turns. This mode requires working RF between radios.
+  Use three mains with RF sync enabled. Both fixed-leader modes suppress
+  automatic repeater selection while active.
+
+Check that RF roles are lead/follow/follow for IDs 1/3/4 and that all
+three roots equal ID 1's base. In full mode the two follower `used`
+counters should rise every cycle. Inspect `coast` and `fallback` deltas
+for missed captures and RF corrections. A trim counts a nonzero timing
+adjustment. Grid 3/3 indicates three recent accepted phase errors within
+8 us. Wait for the roles and active slots to settle before sampling.
+
+The command preserves the original 30-byte status prefix. Request modes
+4 (full) and 5 (rf1) append ID 1's little-endian network base after the
+expected strap. Reply data at offset 30 contains five little-endian
+32-bit fields (own base, selected root, used, coast, fallback) followed
+by extension version 2 at offset 50. Mode changes clear counters.
+
+## Original monitor and track modes
 
 - A free-running compare at the *next* start can be overwritten before it
   fires. Arm the current start when at least 10 us remain, skip late

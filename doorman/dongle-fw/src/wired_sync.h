@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { WS_OFF, WS_MONITOR, WS_DRIVE, WS_TRACK };
+enum { WS_OFF, WS_MONITOR, WS_DRIVE, WS_TRACK, WS_FULL, WS_RF1 };
 typedef struct {
   uint32_t last, interval, samples, rejected, trims;
   int32_t error;
@@ -14,6 +14,7 @@ typedef struct {
 static inline int wire_allowed(unsigned id, unsigned mode)
 {
   if (mode == WS_OFF) return 1;
+  if (mode == WS_FULL || mode == WS_RF1) return id == 1 || id == 3 || id == 4;
   if (mode == WS_DRIVE) return id == 1;
   return (mode == WS_MONITOR || mode == WS_TRACK) && (id == 3 || id == 4);
 }
@@ -50,4 +51,25 @@ static inline int32_t wire_sample(wire_state *s, uint32_t edge, uint32_t next,
   if (s->good < 3) s->good++;
   if (!track || s->good < 3) return 0;
   return error > 8 ? -4 : error < -8 ? 4 : -error / 2;
+}
+
+/* A known offset lets even a late planning pass arm the compare. It is
+   shorter than the first poll, and the leader services every JOIN tail. */
+#define WS_DELAY_US 240u
+
+static inline int wire_source_ok(unsigned id, uint32_t own, uint32_t leader)
+{
+  return leader && ((id == 1) == (own == leader));
+}
+
+/* The last edge is normally from the preceding cycle. The period just
+   completed can differ from the one the leader announced for this cycle.
+   Project using that old period, never the possibly doubled capture delta. */
+static inline int32_t wire_phase(uint32_t start, uint32_t edge, uint32_t previous, uint32_t period)
+{
+  int32_t p = (int32_t)period;
+  int32_t m = (int32_t)(start - (edge - WS_DELAY_US + previous)) % p;
+  if (m < -p / 2) m += p;
+  if (m >= p / 2) m -= p;
+  return m;
 }

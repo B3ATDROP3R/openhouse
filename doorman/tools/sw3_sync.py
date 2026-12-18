@@ -9,7 +9,7 @@ import struct
 import time
 from contextlib import ExitStack
 
-MODES = ('off', 'monitor', 'drive', 'track')
+MODES = ('off', 'monitor', 'drive', 'track', 'full', 'rf1')
 RF = ('alone', 'lead', 'follow')
 STATUS = struct.Struct('<6B4IiI')
 
@@ -28,9 +28,9 @@ def devices():
             continue
 
 
-def command(fd, mode=255, expected=0):
+def _exchange(fd, mode=255, expected=0, root=0):
     seq = 128 + secrets.randbelow(128)
-    packet = bytes([0, 0x45, seq, mode, 0x53, expected]).ljust(65, b'\0')
+    packet = struct.pack('<6BI', 0, 0x45, seq, mode, 0x53, expected, root).ljust(65, b'\0')
     if os.write(fd, packet) != len(packet):
         raise OSError('short HID write')
     deadline = time.monotonic() + 1
@@ -47,13 +47,24 @@ def command(fd, mode=255, expected=0):
         status = STATUS.unpack_from(r, 3)
         if mode != 255 and status[2:4] != (expected, mode):
             raise OSError('wrong strap ID or mode in reply')
-        return status
+        return r[3:]
     raise TimeoutError('no reply to 0x45')
+
+
+def command(fd, mode=255, expected=0, root=0):
+    return STATUS.unpack_from(_exchange(fd, mode, expected, root))
+
+
+def extended(fd):
+    d = _exchange(fd)
+    if len(d) < 51 or d[50] != 2:
+        raise OSError('full and rf1 require SW3 extended status v2')
+    return struct.unpack_from('<5I', d, STATUS.size)
 
 
 def show(path, status):
     _, _, strap, mode, good, rf, samples, rejected, interval, plan, error, trims = status
-    counts = 'armed/skipped' if mode == 2 else 'samples/rejected'
+    counts = 'armed/skipped' if mode == 2 or (mode == 4 and strap == 1) else 'samples/rejected'
     print(f'{path} id={strap} {MODES[mode]} RF={RF[rf]} {counts}={samples}/{rejected} '
           f'grid={good}/3 interval={interval}us plan={plan}us error={error:+}us trims={trims}')
 
@@ -63,11 +74,22 @@ def configure(radios, action):
         return
     if action != 'off' and sorted(i for i, fd in radios) != [1, 3, 4]:
         raise ValueError('expected all three strap IDs 1, 3, 4 on one SW3 hub')
+    root = 0
+    if action in ('full', 'rf1'):
+        bases = {i: extended(fd)[0] for i, fd in radios}
+        if not all(bases.values()) or len(set(bases.values())) != 3:
+            raise ValueError('expected three distinct nonzero network bases')
+        root = bases[1]
     errors = []
     for i, fd in sorted(radios, key=lambda item: item[0] == 1 and action != 'off'):
         mode = 0 if action == 'off' else 2 if i == 1 else MODES.index(action)
         try:
-            command(fd, mode, i)
+            if root:
+                command(fd, MODES.index(action), i, root)
+                if extended(fd)[1] != root:
+                    raise OSError('radio did not accept ID 1 as leader')
+            else:
+                command(fd, mode, i)
         except OSError as exc:
             errors.append(str(exc))
             if action != 'off':
@@ -84,8 +106,8 @@ def configure(radios, action):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', nargs='?', default='status', choices=['status', 'monitor', 'track', 'off'],
-                        help='monitor and track both enable the ID 1 output')
+    parser.add_argument('action', nargs='?', default='status', choices=['status', 'monitor', 'track', 'off', 'full', 'rf1'],
+                        help='monitor, track and full enable ID 1 output. rf1 leads over RF only')
     parser.add_argument('--hub', help='exact USB hub path printed by status, e.g. 1-2.3')
     parser.add_argument('--seconds', type=float, default=0)
     args = parser.parse_args()
@@ -106,7 +128,11 @@ def main():
         end = time.monotonic() + args.seconds
         while True:
             for path, i, fd in radios:
-                show(path, command(fd))
+                status = command(fd)
+                show(path, status)
+                if status[3] in (4, 5):
+                    base, root, used, coast, fallback = extended(fd)
+                    print(f'  base={base:08x} root={root:08x} used={used} coast={coast} fallback={fallback}')
             if time.monotonic() >= end:
                 break
             time.sleep(1)

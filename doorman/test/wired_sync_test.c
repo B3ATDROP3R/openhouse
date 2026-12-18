@@ -8,7 +8,17 @@ int main(void)
     assert(wire_allowed(i, WS_DRIVE) == (i == 1));
     assert(wire_allowed(i, WS_MONITOR) == (i == 3 || i == 4));
     assert(wire_allowed(i, WS_TRACK) == (i == 3 || i == 4));
-    assert(!wire_allowed(i, 4));
+    assert(wire_allowed(i, WS_FULL) == (i == 1 || i == 3 || i == 4));
+    assert(wire_allowed(i, WS_RF1) == wire_allowed(i, WS_FULL));
+    assert(!wire_allowed(i, 6));
+  }
+  assert(wire_source_ok(1, 42, 42) && wire_source_ok(3, 1, 42));
+  assert(!wire_source_ok(1, 1, 42) && !wire_source_ok(4, 42, 42));
+  assert(!wire_source_ok(3, 42, 0));
+  for (int e = -900; e <= 900; ++e) {
+    uint32_t edge = 0u - 500u + WS_DELAY_US;
+    assert(wire_phase(1500u + e, edge, 2000, 1900) == e);
+    assert(wire_phase(3500u + e, edge, 2000, 2000) == e);
   }
   wire_state s = {0};
   unsigned p = 2000, t = 0u - 2*p;
