@@ -147,6 +147,11 @@ def main():
         profile = refine(captures, m)
         if args.validate:
             Capture(*args.validate, args.serial, replay).report(profile)
+        previous = profiles.get(args.serial)
+        if isinstance(previous, dict):
+            for key in ("acc_bias", "acc_scale", "source"):
+                if key in previous:
+                    profile[key] = previous[key]
         profiles[args.serial] = profile
     except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
         ap.error(str(exc))

@@ -64,14 +64,15 @@ void Card(float x, float y, float w, float h, const std::string& id, const Track
   const bool stale = !replay && Clock::now() - t.received > std::chrono::milliseconds(500);
   const bool paired = !stale && t.comparing;
   Label(x+22,y+17,21,white,id.c_str());
-  if (t.gyroMatrix && w > 490) Label(x+210,y+18,16,cyan,"Calibrated");
+  if (t.gyroMatrix && w > 490) Label(x+210,y+18,16,cyan,t.accel ? "Gyro + accel" : "Calibrated");
   char status[64];
   if (paired) std::snprintf(status,sizeof(status),"%.1f s aligned",t.last-t.start);
   else std::snprintf(status,sizeof(status),"%s", stale ? "Signal lost" :
       !t.filter.ready ? "Hold still" : t.firstReference && !t.aligned ? "Settling" : "IMU only");
   Label(x+w-105,y+18,17,paired ? cyan : gray,status,true);
   d->AddLine({x+20,y+52},{x+w-20,y+52},rule);
-  Label(x+w*.25f,y+65,17,cyan,!stale && t.filter.Learning() ? "IMU  ·  Rest detected" : "IMU",true);
+  Label(x+w*.25f,y+65,17,cyan,!stale && t.filter.VibrationHold() ? "IMU  ·  Gyro only" :
+        !stale && t.filter.Learning() ? "IMU  ·  Rest detected" : "IMU",true);
   Label(x+w*.75f,y+65,17,gold,"Lighthouse",true);
   float mid = y+h/2+12, size = std::min(w/7.5f,(h-150)/3.2f);
   if (!stale && t.filter.ready)

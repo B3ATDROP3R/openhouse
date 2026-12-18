@@ -240,4 +240,48 @@ TEST(ImuOrientation, AdaptiveAccelRecoversTiltAndPreservesYawThroughClipping) {
   }
   EXPECT_NEAR(f.attitude.angularDistance(start), 1, 1e-8);
 }
+
+TEST(ImuOrientation, AccelProfileAppliedPerSerialBeforeStartup) {
+  imu::Comparison c;
+  imu::GyroProfile profile{Eigen::Matrix3d::Identity()};
+  profile.accel = imu::AccelProfile{V(0.2, 0, 0), V(1, 1.02, 1)};
+  c.calibration.emplace("a", profile);
+  for (int i = 0; i <= 1000; ++i) {
+    auto s = Sample(i * .004);
+    s.accel = {0.2, 9.81 / 1.02, 0};
+    for (auto id : {"a", "b"}) c.Add(id, s, std::nullopt);
+  }
+  EXPECT_TRUE(c.tracks.at("a").filter.ready);
+  EXPECT_NEAR(c.tracks.at("a").filter.attitude.angularDistance(Q::Identity()), 0, 1e-9);
+  EXPECT_GT(c.tracks.at("b").filter.attitude.angularDistance(Q::Identity()), .01);
+}
+
+TEST(ImuOrientation, VibrationGuardPreservesGyroAndResumesLearning) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1500; ++i) f.Add(Sample(i*.004), true, nullptr, false, true, true);
+  ASSERT_TRUE(f.Learning());
+  for (int i = 1501; i <= 2000; ++i) {
+    auto s = Sample(i*.004, 1);
+    s.accel[0] = i % 2 ? 2 : -2;
+    f.Add(s, true, nullptr, false, true, true);
+  }
+  EXPECT_TRUE(f.VibrationHold());
+  EXPECT_FALSE(f.Learning());
+  for (int i = 2001; i <= 3000; ++i) f.Add(Sample(i*.004), true, nullptr, false, true, true);
+  EXPECT_FALSE(f.VibrationHold());
+  EXPECT_TRUE(f.Learning());
+  EXPECT_NEAR(f.attitude.angularDistance(Q(Eigen::AngleAxisd(2,V::UnitY()))), 0, 1e-4);
+}
+
+TEST(ImuOrientation, GuardInterruptsRestOnIsolatedAcceleration) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1500; ++i) f.Add(Sample(i*.004), true, nullptr, false, true, true);
+  ASSERT_TRUE(f.Learning());
+  auto s = Sample(6.004);
+  s.accel[2] = 0.2;
+  f.Add(s, true, nullptr, false, true, true);
+  EXPECT_FALSE(f.Learning());
+  EXPECT_FALSE(f.VibrationHold());
+  EXPECT_TRUE(f.ready);
+}
 }  // namespace

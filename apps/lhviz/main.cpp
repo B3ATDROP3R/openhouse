@@ -178,7 +178,7 @@ ImVec4 RssiColor(int rssi) {
 
 int main(int argc, char** argv) {
   lh::SessionOptions options;
-  bool imuMode = false, fixedBias = false, motionBias = false, adaptiveAccel = false;
+  bool imuMode = false, fixedBias = false, motionBias = false, adaptiveAccel = false, vibrationGuard = false;
   std::string imuLog, gyroFile;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
   double screenshotAfter = 0;
@@ -190,6 +190,7 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--replay") options.replayPath = next();
+    else if (a == "--vibration-guard") imuMode = vibrationGuard = true;
     else if (a == "--adaptive-accel") imuMode = adaptiveAccel = true;
     else if (a == "--motion-bias") imuMode = motionBias = true;
     else if (a == "--fixed-bias") imuMode = fixedBias = true;
@@ -204,7 +205,7 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--imu] [--adaptive-accel] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--adaptive-accel] [--vibration-guard] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
              "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
@@ -222,6 +223,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "--motion-bias and --fixed-bias are mutually exclusive\n");
     return 2;
   }
+  comparison.vibrationGuard = vibrationGuard;
   comparison.adaptiveAccel = adaptiveAccel;
   comparison.motionBias = motionBias;
   comparison.adaptive = !fixedBias;
@@ -244,7 +246,22 @@ int main(int argc, char** argv) {
         }
         if (!matrix.allFinite() || (matrix - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() > 0.05)
           throw std::runtime_error("expected a near-identity matrix (maximum coefficient change 0.05)");
-        comparison.calibration.emplace(serial, imu::GyroProfile{matrix, delayMs / 1000});
+        imu::GyroProfile profile{matrix, delayMs / 1000, std::nullopt};
+        if (entry.contains("acc_bias") || entry.contains("acc_scale")) {
+          const auto& b = entry.at("acc_bias");
+          const auto& s = entry.at("acc_scale");
+          if (!b.is_array() || !s.is_array() || b.size() != 3 || s.size() != 3)
+            throw std::runtime_error("expected three acceleration offsets and scales");
+          auto& acc = profile.accel.emplace();
+          for (int i = 0; i < 3; ++i) {
+            acc.bias[i] = b.at(i).get<double>();
+            acc.scale[i] = s.at(i).get<double>();
+          }
+          if (!acc.bias.allFinite() || !acc.scale.allFinite() || acc.bias.cwiseAbs().maxCoeff() > 1 ||
+              (acc.scale.array() - 1).abs().maxCoeff() > 0.1)
+            throw std::runtime_error("accelerometer calibration outside allowed range");
+        }
+        comparison.calibration.emplace(serial, profile);
       }
     } catch (const std::exception& e) {
       fprintf(stderr, "Invalid gyro profile %s: %s\n", gyroFile.c_str(), e.what());
@@ -264,6 +281,7 @@ int main(int argc, char** argv) {
     comparison.csv << "serial,device_s,w,x,y,z,segment,reference_s,elapsed_s,angle_deg,yaw_deg,"
                       "imu_w,imu_x,imu_y,imu_z,lh_w,lh_x,lh_y,lh_z,bias_learning,bias_x,bias_y,bias_z";
     if (motionBias) comparison.csv << ",motion_x,motion_y,motion_z";
+    if (vibrationGuard) comparison.csv << ",accel_hold";
     comparison.csv << '\n';
   }
   auto session = imuMode ? lh::runtime::CreateObservedSession(options,

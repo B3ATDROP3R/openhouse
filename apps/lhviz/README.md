@@ -188,3 +188,42 @@ first second of aligned poses to establish a common frame, scores motion above
 20 degrees/s and reports absolute yaw 10–15 seconds after the last movement.
 It never adjusts the fit. Check for optical gaps and outliers before interpreting
 these results. Repeat with several movements before relying on a profile.
+
+## Accelerometer profiles and six-position wizard
+
+Run the NumPy profile manager from the source tree. Each change writes a new
+JSON file, preserving per-serial gyro matrices and delays. Omit `--profiles`
+to start with identity gyro corrections. Import checks the matching device
+configuration first, then the recording's Lighthouse database.
+
+```sh
+python3 tools/imu_profiles.py --profiles combined.json --output saved.json import training LHR-XXXXXXXX
+python3 tools/imu_profiles.py --profiles saved.json list
+python3 tools/imu_profiles.py --profiles saved.json --output measured.json wizard holds/imu.csv LHR-XXXXXXXX
+lhviz --imu --gyro-profile measured.json --adaptive-accel --vibration-guard
+```
+
+Use a dedicated lhcapture recording for the wizard. Hold the device supported
+for 3–4 seconds on each of six sides, including opposite directions. Add
+diagonal orientations for better coverage, particularly on rounded shells.
+The fit uses gravity magnitude, so the shell need not align with the IMU.
+Avoid vibration, sliding, or sustained acceleration. The wizard accepts
+distinct low-motion intervals of at least 0.55 seconds and checks coverage,
+conditioning and residuals. With `wizard --follow` it reads a growing CSV and
+stops on the first valid fit. Without that option it uses the whole file.
+Multiple serials can be listed. Use `remove SERIAL` with a new output path to
+drop one device from a multi-device file.
+
+The viewer applies (raw acceleration minus acc_bias) times acc_scale per
+axis before tilt, startup and rest estimation. Bias is in m/s². Gyro-only
+files still work. Use a separate movement recording to compare saved and
+measured profiles. A fit from only six orientations can overfit noisy holds.
+
+The optional vibration guard detects rapid reversing acceleration changes,
+suspends gravity feedback and bias learning through a short quiet period,
+and rejects rest windows with a sudden shift in gravity direction. Gyro
+integration continues. The CSV adds an `accel_hold` flag when the guard is
+enabled. A hold can also follow clipping or a long sample interval. This flag is independent of accelerometer calibration.
+Use identical replay options and toggle one change at a time. The offline
+gyro fitter does not model the guard or accelerometer profiles. Fit gyro
+first and validate the combined settings in the viewer.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
 #include "lh/types.hpp"
 
@@ -17,10 +18,11 @@ class ImuOrientation {
 
   const Vec& Bias() const { return bias_; }
   const Vec& MotionBias() const { return motionBias_; }
+  bool VibrationHold() const { return holdoff_ > 0; }
   bool Learning() const { return learning_; }
 
   void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr,
-           bool motionBias = false, bool adaptiveAccel = false) {
+           bool motionBias = false, bool adaptiveAccel = false, bool vibrationGuard = false) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     // Accel clipping invalidates gravity and rest detection, but a valid gyro
     // still carries the entire rotation through a high-acceleration swing.
@@ -32,11 +34,12 @@ class ImuOrientation {
     const double dt = s.time - lastTime_;
     if (seen_ && dt == 0) return;
     if (dt < 0 || dt > 0.1) *this = {};
+    const bool disturbed = vibrationGuard && DetectVibration(a, seen_ ? dt : 0, accelClipped);
     seen_ = true;
     lastTime_ = s.time;
     const double gravityError = std::abs(a.norm() - 9.81);
     if (!ready) {
-      if (accelClipped || w.norm() > 0.06 || gravityError > 0.5 ||
+      if (disturbed || accelClipped || w.norm() > 0.06 || gravityError > 0.5 ||
           (count_ && ((a - accelMean_).norm() > 0.35 || (w - bias_).norm() > 0.025))) {
         count_ = 0;
         return;
@@ -52,19 +55,20 @@ class ImuOrientation {
       ready = true;
       return;
     }
-    if (adaptive && !accelClipped) ObserveRest(a, w, dt);
+    const bool reject = disturbed || accelClipped;
+    if (adaptive && !reject) ObserveRest(a, w, dt, vibrationGuard);
     else ClearWindow();
     Vec rate = (prev_ + w) * 0.5 - bias_;
     if (gyroMatrix) rate = *gyroMatrix * rate;  // calibrated sensor axes, after raw bias removal
     prev_ = w;
     if (adaptive && motionBias) {
-      ObserveMotion(a, rate, dt, accelClipped);
+      ObserveMotion(a, rate, dt, reject);
       rate -= motionBias_;
     }
     // Correct only tilt. The default path uses a hard angular speed limit.
     if (adaptiveAccel)
-      rate += TiltCorrection(a, rate, dt, accelClipped);
-    else if (!accelClipped && gravityError < 0.35 && rate.norm() < 0.5)
+      rate += TiltCorrection(a, rate, dt, reject);
+    else if (!reject && gravityError < 0.35 && rate.norm() < 0.5)
       rate += 0.8 * a.normalized().cross(attitude.conjugate() * Vec::UnitY());
     const double speed = rate.norm();
     if (speed > 1e-10)
@@ -72,6 +76,32 @@ class ImuOrientation {
   }
 
  private:
+  // Repeated large, reversing acceleration steps indicate vibration.
+  // Smooth turns have a small second difference even at high speed.
+  Vec lastAccel_ = Vec::Zero(), lastStep_ = Vec::Zero();
+  double jitter_ = 0, roughness_ = 0, holdoff_ = 0;
+  int history_ = 0;
+
+  bool DetectVibration(const Vec& a, double dt, bool clipped) {
+    if (clipped || dt > 0.025) {
+      history_ = 0;
+      jitter_ = roughness_ = 0;
+      holdoff_ = 0.25;
+      return true;
+    }
+    const Vec step = a - lastAccel_;
+    holdoff_ = std::max(0.0, holdoff_ - dt);
+    if (history_ == 2) {
+      const double k = dt / (0.08 + dt);
+      jitter_ += k * (step.norm() - jitter_);
+      roughness_ += k * ((step - lastStep_).norm() - roughness_);
+      if (jitter_ > 0.35 && roughness_ > 1.5 * jitter_) holdoff_ = 0.25;
+    } else ++history_;
+    lastAccel_ = a;
+    lastStep_ = step;
+    return holdoff_ > 0;
+  }
+
   // Filter in the local Y-up frame so rotating the sensor alone does not
   // look like linear acceleration. Track short bursts separately from the
   // slower gravity estimate (time constants in seconds).
@@ -137,13 +167,18 @@ class ImuOrientation {
     learning_ = false;
   }
 
-  void ObserveRest(const Vec& a, const Vec& w, double dt) {
+  void ObserveRest(const Vec& a, const Vec& w, double dt, bool guarded) {
     const Vec residual = w - bias_;
     if (dt > 0.025 || residual.norm() > 0.06 || std::abs(a.norm() - 9.81) > 0.4) {
       ClearWindow();
       return;
     }
     auto& b = window_;
+    // Reject a slow tilt immediately, even if the window RMS is small.
+    if (guarded && b.duration > 0 && (a - b.accel / b.duration).norm() > 0.14) {
+      ClearWindow();
+      return;
+    }
     b.duration += dt;
     b.accel += dt * a;
     b.residual += dt * residual;

@@ -15,15 +15,27 @@ using Clock = std::chrono::steady_clock;
 using Ref = lh::runtime::OpticalReference;
 constexpr double degrees = 180.0 / 3.141592653589793;
 
+struct AccelProfile {
+  Eigen::Vector3d bias = Eigen::Vector3d::Zero();
+  Eigen::Vector3d scale = Eigen::Vector3d::Ones();
+
+  void Apply(lh::ImuSample& sample) const {
+    Eigen::Map<Eigen::Vector3d> a(sample.accel.data());
+    a = (a - bias).cwiseProduct(scale);
+  }
+};
+
 struct GyroProfile {
   Eigen::Matrix3d matrix;
   double delaySeconds = 0;
+  std::optional<AccelProfile> accel = std::nullopt;
 };
 
 struct Track {
   lh::ImuOrientation filter;
   std::optional<Eigen::Matrix3d> gyroMatrix;
   double delaySeconds = 0;
+  std::optional<AccelProfile> accel = std::nullopt;
   std::deque<Ref> history;
   Q alignment = Q::Identity(), optical = Q::Identity(), matched = Q::Identity();
   Clock::time_point received;
@@ -46,9 +58,11 @@ struct Track {
   }
 
   void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true,
-           bool motionBias = false, bool adaptiveAccel = false) {
+           bool motionBias = false, bool adaptiveAccel = false, bool vibrationGuard = false) {
     received = Clock::now();
-    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias, adaptiveAccel);
+    auto corrected = s;
+    if (accel) accel->Apply(corrected);
+    filter.Add(corrected, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias, adaptiveAccel, vibrationGuard);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -104,7 +118,7 @@ struct Comparison {
   std::map<std::string, GyroProfile> calibration;
   std::ofstream csv;
   size_t rows = 0;
-  bool adaptive = true, motionBias = false, adaptiveAccel = false;
+  bool adaptive = true, motionBias = false, adaptiveAccel = false, vibrationGuard = false;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
     std::lock_guard lock(mutex);
@@ -115,9 +129,10 @@ struct Comparison {
       if (profile != calibration.end()) {
         t.gyroMatrix = profile->second.matrix;
         t.delaySeconds = profile->second.delaySeconds;
+        t.accel = profile->second.accel;
       }
     }
-    t.Add(s, ref, adaptive, motionBias, adaptiveAccel);
+    t.Add(s, ref, adaptive, motionBias, adaptiveAccel, vibrationGuard);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
     t.nextLog = s.time + 0.019;
     const Q& q = t.filter.attitude;
@@ -134,6 +149,7 @@ struct Comparison {
       const auto& b = t.filter.MotionBias();
       csv << ',' << b.x() << ',' << b.y() << ',' << b.z();
     }
+    if (vibrationGuard) csv << ',' << t.filter.VibrationHold();
     csv << '\n';
     ++rows;
   }
