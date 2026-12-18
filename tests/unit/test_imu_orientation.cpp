@@ -284,4 +284,46 @@ TEST(ImuOrientation, GuardInterruptsRestOnIsolatedAcceleration) {
   EXPECT_FALSE(f.VibrationHold());
   EXPECT_TRUE(f.ready);
 }
+
+TEST(ImuOrientation, SplitTiltPreservesYawAndResetsOnGap) {
+  lh::ImuOrientation f;
+  for (int i = 0; i <= 1251; ++i)
+    f.Add(Sample(i*.004, i > 1000 && i <= 1250 ? 1 : 0), true, nullptr, false, false, false, true);
+  EXPECT_NEAR(f.attitude.angularDistance(Q(Eigen::AngleAxisd(1,V::UnitY()))), 0, 1e-8);
+  for (int i = 1500; i <= 2500; ++i)
+    f.Add(Sample(i*.004), true, nullptr, false, false, false, true);
+  EXPECT_TRUE(f.ready);
+  EXPECT_NEAR(f.attitude.angularDistance(Q::Identity()), 0, 1e-8);
+}
+
+TEST(ImuOrientation, OpticalCalibrationNeedsCoherentFreshReferences) {
+  imu::OpticalCalibration c;
+  const Q offset(Eigen::AngleAxisd(.08, V::UnitY()));
+  for (int i = 0; i < 30; ++i) c.Observe(i*.01, i%2 ? offset : Q::Identity(), Q::Identity());
+  EXPECT_EQ(c.Updates(), 0u);
+  for (int i = 30; i <= 900; ++i) c.Observe(i*.01, offset, Q::Identity());
+  ASSERT_LT(c.Correction().angularDistance(offset), .001);
+  const auto updates = c.Updates();
+  c.Observe(9, Q::Identity(), Q::Identity());
+  c.Observe(9.01, Q(Eigen::AngleAxisd(1.,V::UnitY())), Q::Identity());
+  c.Observe(15, Q::Identity(), Q::Identity());
+  EXPECT_EQ(c.Updates(), updates);
+}
+
+TEST(ImuOrientation, AssistedTrackKeepsIndependentHistoryAndFreezesOnLoss) {
+  imu::Track t;
+  t.assist = true;
+  const Q offset(Eigen::AngleAxisd(.05, V::UnitY()));
+  for (int i = 0; i <= 5500; ++i)
+    t.Add(Sample(i*.004), imu::Ref{i*.004, i > 3500 ? offset : Q::Identity()});
+  ASSERT_GT(t.angle, 2.);
+  EXPECT_LT(t.assistedAngle, .01);
+  const Q last = t.calibration.Correction();
+  for (int i = 5501; i <= 6200; ++i) t.Add(Sample(i*.004), {});
+  EXPECT_FALSE(t.comparing);
+  EXPECT_NEAR(t.filter.attitude.angularDistance(Q::Identity()), 0, 1e-8);
+  EXPECT_NEAR(t.calibration.Correction().angularDistance(last), 0, 1e-8);
+  t.Reset(true);
+  EXPECT_EQ(t.calibration.Updates(), 0u);
+}
 }  // namespace

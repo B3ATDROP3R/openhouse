@@ -71,12 +71,12 @@ void Card(float x, float y, float w, float h, const std::string& id, const Track
       !t.filter.ready ? "Hold still" : t.firstReference && !t.aligned ? "Settling" : "IMU only");
   Label(x+w-105,y+18,17,paired ? cyan : gray,status,true);
   d->AddLine({x+20,y+52},{x+w-20,y+52},rule);
-  Label(x+w*.25f,y+65,17,cyan,!stale && t.filter.VibrationHold() ? "IMU  ·  Gyro only" :
+  Label(x+w*.25f,y+65,17,cyan,t.assist ? "Assisted" : !stale && t.filter.VibrationHold() ? "IMU  ·  Gyro only" :
         !stale && t.filter.Learning() ? "IMU  ·  Rest detected" : "IMU",true);
   Label(x+w*.75f,y+65,17,gold,"Lighthouse",true);
   float mid = y+h/2+12, size = std::min(w/7.5f,(h-150)/3.2f);
   if (!stale && t.filter.ready)
-    Model(x+w*.25f,mid,size,paired ? t.matched : t.alignment*t.filter.attitude,cyan);
+    Model(x+w*.25f,mid,size,paired ? (t.assist ? t.assisted : t.matched) : t.calibration.Correction()*t.alignment*t.filter.attitude,cyan);
   else Label(x+w*.25f,mid,17,gray,stale ? "No samples" : "Calibrating",true);
   if (paired) Model(x+w*.75f,mid,size,t.optical,gold);
   else Label(x+w*.75f,mid,17,gray,!stale && t.firstReference && !t.aligned ?
@@ -84,6 +84,7 @@ void Card(float x, float y, float w, float h, const std::string& id, const Track
   d->AddLine({x+20,y+h-55},{x+w-20,y+h-55},rule);
   char metric[96] = "Waiting for a shared pose";
   if (paired) std::snprintf(metric,sizeof(metric),"Angle  %.2f°     Yaw  %+.2f°",t.angle,t.yaw);
+  if (paired && t.assist) std::snprintf(metric,sizeof(metric),"IMU  %.2f°    Assisted  %.2f°",t.angle,t.assistedAngle);
   Label(x+w/2,y+h-39,19,paired ? white : gray,metric,true);
 }
 }  // namespace
@@ -96,6 +97,7 @@ void Comparison::Draw(bool replay) {
   Label(26,21,26,white,"Orientation");
   Label(210,27,16,gray,replay ? "REPLAY" : "LIVE");
   if (display.x > 710) Label(310,27,16,gray,motionBias ? "Motion bias" : adaptive ? "Auto gyro bias" : "Fixed gyro bias");
+  if (splitTilt && display.x > 850) Label(490,27,16,cyan,"Split tilt");
   if (adaptiveAccel && display.x > 850) Label(490,27,16,cyan,"Adaptive accel");
   ImGui::SetCursorPos({std::max(300.f,display.x-198),16});
   ImGui::PushFont(nullptr,17);

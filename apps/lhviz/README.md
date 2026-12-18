@@ -227,3 +227,76 @@ enabled. A hold can also follow clipping or a long sample interval. This flag is
 Use identical replay options and toggle one change at a time. The offline
 gyro fitter does not model the guard or accelerometer profiles. Fit gyro
 first and validate the combined settings in the viewer.
+
+## Independent tilt and automatic Lighthouse assistance
+
+`--split-tilt` selects an independent six-axis experiment inspired by the
+gyro and inclination separation in [Laidig and Seel's VQF paper](https://arxiv.org/abs/2203.17024).
+It shares startup calibration, stationary bias estimation and rate integration
+with the standard viewer. It smooths acceleration in the gyro-only frame with
+two cascaded low-pass stages, then adjusts a separate inclination quaternion.
+It has no magnetic input or absolute heading. This is a simplified experiment
+with its own filter constants. Choose either this or `--adaptive-accel`.
+
+`--lighthouse-assist` maintains a temporary rotation offset for each device.
+The cyan model uses that offset. The original IMU estimate stays independent
+and the viewer reports both errors. After initial alignment, new offsets need
+150 ms of consistent reference measurements. The correction rate is limited
+to 2 degrees/s. Large disagreements above 25 degrees require manual realignment.
+Losing light freezes the offset while the IMU continues. Realigning or losing
+IMU calibration clears it. The offset is local to this session.
+
+The original CSV columns stay independent. The additional columns are
+`assisted_angle_deg`, `assisted_yaw_deg` and `calibration_updates`. Each pose
+is scored before its own update, but nearby Lighthouse poses are correlated.
+Use `--assist-holdout` in replay to alternate 10 seconds of learning with
+10 seconds of frozen correction from the first alignment. The `withheld`
+column identifies the frozen samples. The reference keeps tracking during
+these windows, so this simulates losing assistance only.
+
+```sh
+for mode in adaptive-accel split-tilt; do
+  lhviz --fast --replay test/input.lhraw --room roommap.json --optical-reference LHR-XXXXXXXX \
+    --gyro-profile combined.json --lighthouse-assist --"$mode" --imu-log "$mode.csv"
+done
+lhviz --fast --replay test/input.lhraw --room roommap.json --optical-reference LHR-XXXXXXXX \
+  --gyro-profile combined.json --adaptive-accel --assist-holdout --imu-log held.csv
+python3 tools/compare_fusion.py test/imu.csv LHR-XXXXXXXX adaptive-accel.csv split-tilt.csv held.csv
+```
+
+The comparison uses shared reference times, checks matching optical poses
+and reports median and 95th percentile movement error above 20 degrees/s.
+The holdout row scores only withheld motion. Post-motion yaw is median absolute
+yaw 55–60 seconds after the last motion. Gaps and isolated optical outliers
+can make results unreliable. Check against the standard reference as well.
+
+### Automatic persistent calibration
+
+Use optical-only logs from independent recordings with the same serial.
+The tool fits a gyro matrix and delay across the training runs, applying
+any accelerometer profile first. It uses adaptive acceleration weighting.
+Use a separate check recording for selection and a further untouched test
+recording to measure performance.
+
+```sh
+python3 tools/auto_imu.py build/lh_gyro_replay.so proposed.json LHR-XXXXXXXX \
+  --profiles combined.json --train first/imu.csv first-optical.csv \
+  --train second/imu.csv second-optical.csv --check check/imu.csv check-optical.csv
+```
+
+A fit needs at least 0.05 degrees improvement in median moving error or
+0.1 degrees in median absolute yaw 10–15 seconds after movement. It keeps
+the original if either metric or moving p95 worsens by over 0.05 degrees.
+These are experimental selection thresholds. The tool creates a new file
+and keeps the other serials. Load the result explicitly with `--gyro-profile`.
+
+### Available telemetry
+
+Doorman's `p` frame carries six signed 16-bit axes, a 32-bit device clock and
+an 8-bit sequence number (see `doorman/common/doorman_codec.h`). The host
+derives clipping bits from the raw axes. No temperature or magnetic field
+is decoded here. Battery and charging state, radio signal, loss and optical
+coverage are separate live session data (see `include/lh/telemetry.hpp`).
+The raw IMU CSV does not contain them. The radio MCU's die temperature would
+not be a direct measurement of the IMU. There is no thermal correction in
+these experiments.

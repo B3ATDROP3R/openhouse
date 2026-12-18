@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include "lh/types.hpp"
+#include "inertial_tilt.hpp"
 
 namespace lh {
 
@@ -22,7 +23,8 @@ class ImuOrientation {
   bool Learning() const { return learning_; }
 
   void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr,
-           bool motionBias = false, bool adaptiveAccel = false, bool vibrationGuard = false) {
+           bool motionBias = false, bool adaptiveAccel = false, bool vibrationGuard = false,
+           bool splitTilt = false) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     // Accel clipping invalidates gravity and rest detection, but a valid gyro
     // still carries the entire rotation through a high-acceleration swing.
@@ -65,6 +67,10 @@ class ImuOrientation {
       ObserveMotion(a, rate, dt, reject);
       rate -= motionBias_;
     }
+    if (splitTilt) {
+      attitude = tilt_.Update(attitude, rate, a, dt, reject);
+      return;
+    }
     // Correct only tilt. The default path uses a hard angular speed limit.
     if (adaptiveAccel)
       rate += TiltCorrection(a, rate, dt, reject);
@@ -76,6 +82,7 @@ class ImuOrientation {
   }
 
  private:
+  InertialTilt tilt_;
   // Repeated large, reversing acceleration steps indicate vibration.
   // Smooth turns have a small second difference even at high speed.
   Vec lastAccel_ = Vec::Zero(), lastStep_ = Vec::Zero();

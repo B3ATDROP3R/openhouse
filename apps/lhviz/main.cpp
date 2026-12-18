@@ -178,6 +178,7 @@ ImVec4 RssiColor(int rssi) {
 
 int main(int argc, char** argv) {
   lh::SessionOptions options;
+  bool splitTilt = false, assist = false, holdout = false;
   bool imuMode = false, fixedBias = false, motionBias = false, adaptiveAccel = false, vibrationGuard = false;
   std::string imuLog, gyroFile;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
@@ -191,6 +192,9 @@ int main(int argc, char** argv) {
     };
     if (a == "--replay") options.replayPath = next();
     else if (a == "--vibration-guard") imuMode = vibrationGuard = true;
+    else if (a == "--split-tilt") imuMode = splitTilt = true;
+    else if (a == "--assist-holdout") imuMode = assist = holdout = true;
+    else if (a == "--lighthouse-assist") imuMode = assist = true;
     else if (a == "--adaptive-accel") imuMode = adaptiveAccel = true;
     else if (a == "--motion-bias") imuMode = motionBias = true;
     else if (a == "--fixed-bias") imuMode = fixedBias = true;
@@ -205,7 +209,7 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--imu] [--adaptive-accel] [--vibration-guard] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--adaptive-accel | --split-tilt] [--lighthouse-assist | --assist-holdout] [--vibration-guard] [--gyro-profile FILE.json] [--fixed-bias | --motion-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
              "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
@@ -223,6 +227,17 @@ int main(int argc, char** argv) {
     fprintf(stderr, "--motion-bias and --fixed-bias are mutually exclusive\n");
     return 2;
   }
+  if (splitTilt && adaptiveAccel) {
+    fprintf(stderr, "choose one of --adaptive-accel or --split-tilt\n");
+    return 2;
+  }
+  comparison.splitTilt = splitTilt;
+  if (holdout && options.replayPath.empty()) {
+    fprintf(stderr, "--assist-holdout requires --replay\n");
+    return 2;
+  }
+  comparison.holdout = holdout;
+  comparison.assist = assist;
   comparison.vibrationGuard = vibrationGuard;
   comparison.adaptiveAccel = adaptiveAccel;
   comparison.motionBias = motionBias;
@@ -282,6 +297,8 @@ int main(int argc, char** argv) {
                       "imu_w,imu_x,imu_y,imu_z,lh_w,lh_x,lh_y,lh_z,bias_learning,bias_x,bias_y,bias_z";
     if (motionBias) comparison.csv << ",motion_x,motion_y,motion_z";
     if (vibrationGuard) comparison.csv << ",accel_hold";
+    if (assist) comparison.csv << ",assisted_angle_deg,assisted_yaw_deg,calibration_updates";
+    if (holdout) comparison.csv << ",withheld";
     comparison.csv << '\n';
   }
   auto session = imuMode ? lh::runtime::CreateObservedSession(options,

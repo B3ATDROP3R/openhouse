@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include "runtime/imu_observer.hpp"
+#include "optical_calibration.hpp"
 #include "tracking/imu_orientation.hpp"
 
 namespace imu {
@@ -33,6 +34,12 @@ struct GyroProfile {
 
 struct Track {
   lh::ImuOrientation filter;
+  bool splitTilt = false, assist = false, holdout = false;
+  OpticalCalibration calibration;
+  Q assisted = Q::Identity(), previousCorrection = Q::Identity();
+  bool withheld = false;
+  std::optional<double> scoredTime;
+  double assistedAngle = 0, assistedYaw = 0;
   std::optional<Eigen::Matrix3d> gyroMatrix;
   double delaySeconds = 0;
   std::optional<AccelProfile> accel = std::nullopt;
@@ -49,6 +56,9 @@ struct Track {
   std::optional<double> firstReference;
 
   void Reset(bool manual = false) {
+    calibration = {};
+    previousCorrection = Q::Identity();
+    scoredTime.reset();
     manualReset = manual;
     aligned = comparing = false;
     alignment = Q::Identity();
@@ -62,7 +72,7 @@ struct Track {
     received = Clock::now();
     auto corrected = s;
     if (accel) accel->Apply(corrected);
-    filter.Add(corrected, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias, adaptiveAccel, vibrationGuard);
+    filter.Add(corrected, adaptive, gyroMatrix ? &*gyroMatrix : nullptr, motionBias, adaptiveAccel, vibrationGuard, splitTilt);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -103,12 +113,24 @@ struct Track {
       aligned = true;
       ++segment;
     }
+    const bool fresh = !scoredTime || ref->time > *scoredTime;
+    if (fresh) scoredTime = ref->time;
     matched = alignment * q;
     last = ref->time;
     comparing = true;
     const Q error = matched * optical.conjugate();
     angle = degrees * matched.angularDistance(optical);
     yaw = std::remainder(2 * degrees * std::atan2(error.y(), error.w()), 360.);
+    if (assist) {
+      // Score before processing this reference. Keep raw history untouched.
+      if (fresh) previousCorrection = calibration.Correction();
+      assisted = previousCorrection * matched;
+      withheld = holdout && std::fmod(last - start, 20.) >= 10.;
+      assistedAngle = degrees * assisted.angularDistance(optical);
+      const Q e = assisted * optical.conjugate();
+      assistedYaw = std::remainder(2 * degrees * std::atan2(e.y(), e.w()), 360.);
+      if (!withheld && fresh && s.time - last <= 0.12) calibration.Observe(last, optical, matched);
+    }
   }
 };
 
@@ -118,6 +140,7 @@ struct Comparison {
   std::map<std::string, GyroProfile> calibration;
   std::ofstream csv;
   size_t rows = 0;
+  bool splitTilt = false, assist = false, holdout = false;
   bool adaptive = true, motionBias = false, adaptiveAccel = false, vibrationGuard = false;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
@@ -125,6 +148,9 @@ struct Comparison {
     auto [it, inserted] = tracks.try_emplace(id);
     auto& t = it->second;
     if (inserted) {
+      t.splitTilt = splitTilt;
+      t.assist = assist;
+      t.holdout = holdout;
       auto profile = calibration.find(id);
       if (profile != calibration.end()) {
         t.gyroMatrix = profile->second.matrix;
@@ -150,6 +176,12 @@ struct Comparison {
       csv << ',' << b.x() << ',' << b.y() << ',' << b.z();
     }
     if (vibrationGuard) csv << ',' << t.filter.VibrationHold();
+    if (assist) {
+      if (t.comparing) csv << ',' << t.assistedAngle << ',' << t.assistedYaw;
+      else csv << ",,";
+      csv << ',' << t.calibration.Updates();
+      if (holdout) csv << ',' << (t.comparing && t.withheld);
+    }
     csv << '\n';
     ++rows;
   }
