@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Linux SW3 bench control. Select one physical hub, verify all straps before driving."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import select
+import struct
+import time
+from contextlib import ExitStack
+
+MODES = ('off', 'monitor', 'drive', 'track')
+RF = ('alone', 'lead', 'follow')
+STATUS = struct.Struct('<6B4IiI')
+
+
+def devices():
+    for node in sorted(Path('/sys/class/hidraw').glob('hidraw*')):
+        interface = (node / 'device').resolve().parent
+        usb = interface.parent
+        try:
+            if (interface / 'bInterfaceNumber').read_text().strip() != '00':
+                continue
+            attrs = tuple((usb / key).read_text().strip() for key in ('idVendor', 'idProduct', 'product'))
+            if attrs == ('6767', '0727', 'Doorman NekoVR Sync Radio'):
+                yield usb.parent.name, usb.name, '/dev/' + node.name
+        except FileNotFoundError:
+            continue
+
+
+def command(fd, mode=255, expected=0):
+    seq = 128 + secrets.randbelow(128)
+    packet = bytes([0, 0x45, seq, mode, 0x53, expected]).ljust(65, b'\0')
+    if os.write(fd, packet) != len(packet):
+        raise OSError('short HID write')
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        r = os.read(fd, 64)
+        if not r:
+            raise OSError('disconnected')
+        if r[:2] != packet[1:3]:
+            continue
+        if len(r) < 3 + STATUS.size or r[2:5] != b'\x00S\x01':
+            raise OSError('expected SW3 test firmware v1, command rejected or unsupported')
+        status = STATUS.unpack_from(r, 3)
+        if mode != 255 and status[2:4] != (expected, mode):
+            raise OSError('wrong strap ID or mode in reply')
+        return status
+    raise TimeoutError('no reply to 0x45')
+
+
+def show(path, status):
+    _, _, strap, mode, good, rf, samples, rejected, interval, plan, error, trims = status
+    counts = 'armed/skipped' if mode == 2 else 'samples/rejected'
+    print(f'{path} id={strap} {MODES[mode]} RF={RF[rf]} {counts}={samples}/{rejected} '
+          f'grid={good}/3 interval={interval}us plan={plan}us error={error:+}us trims={trims}')
+
+
+def configure(radios, action):
+    if action == 'status':
+        return
+    if action != 'off' and sorted(i for i, fd in radios) != [1, 3, 4]:
+        raise ValueError('expected all three strap IDs 1, 3, 4 on one SW3 hub')
+    errors = []
+    for i, fd in sorted(radios, key=lambda item: item[0] == 1 and action != 'off'):
+        mode = 0 if action == 'off' else 2 if i == 1 else MODES.index(action)
+        try:
+            command(fd, mode, i)
+        except OSError as exc:
+            errors.append(str(exc))
+            if action != 'off':
+                break
+    if errors:
+        if action != 'off':
+            for i, fd in radios:
+                try:
+                    command(fd, 0, i)
+                except OSError as exc:
+                    errors.append(str(exc))
+        raise OSError('; '.join(errors) + '. Unplug the SW3 to reset all modes.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', nargs='?', default='status', choices=['status', 'monitor', 'track', 'off'],
+                        help='monitor and track both enable the ID 1 output')
+    parser.add_argument('--hub', help='exact USB hub path printed by status, e.g. 1-2.3')
+    parser.add_argument('--seconds', type=float, default=0)
+    args = parser.parse_args()
+    if args.action != 'status' and not args.hub:
+        parser.error('select a single SW3 with --hub')
+    with ExitStack() as stack:
+        radios = []
+        for hub, path, node in devices():
+            if args.hub and hub != args.hub:
+                continue
+            fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+            stack.callback(os.close, fd)
+            status = command(fd)
+            radios.append((hub + '/' + path, status[2], fd))
+        if not radios:
+            parser.error('no matching Doorman NekoVR Sync Radio interfaces')
+        configure([(i, fd) for path, i, fd in radios], args.action)
+        end = time.monotonic() + args.seconds
+        while True:
+            for path, i, fd in radios:
+                show(path, command(fd))
+            if time.monotonic() >= end:
+                break
+            time.sleep(1)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc

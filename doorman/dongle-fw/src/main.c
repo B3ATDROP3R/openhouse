@@ -409,7 +409,11 @@ static int handle(const uint8_t *in, uint16_t len, uint8_t *out, uint8_t *action
         *action = in[0]; d[0] = len > 2 ? in[2] : 0; break;   /* after the reply has gone out */
     case CMD_CLEAR_CRASH: crash->magic = 0; NRF_POWER->GPREGRET2 = 0; break;
     case CMD_RADIO_RSSI_SCAN: if (len < 3) st = ST_BAD_ARG; break;   /* runs between cycles */
-    default: if (!link_cmd(in, d, &st)) st = ST_BAD_CMD;
+    default:
+#if BOARD_NEKO_SYNC
+        if (in[0] == 0x45 && len < 5) { st = ST_BAD_ARG; break; }
+#endif
+        if (!link_cmd(in, d, &st)) st = ST_BAD_CMD;
     }
     out[2] = st;
     return 1;

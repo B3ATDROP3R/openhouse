@@ -2472,6 +2472,102 @@ uint32_t link_led_state(void)
 int link_pairing(void) { return ms_ticks < pairing_until_ms; }
 
 /* ---------------- main-loop entry points ---------------- */
+#if BOARD_NEKO_SYNC
+#include "wired_sync.h"
+/* SW3 experiment, off at reset. P1.05, GPIOTE 0, PPI 4/group 1,
+   TIMER3 CC[3]. Neither a pin nor a PPI channel is claimed until opt-in. */
+static wire_state wire;
+static uint8_t wire_id, wire_mode;
+static uint32_t wire_plan;
+
+static uint8_t wire_read_id(void)
+{
+  const uint8_t pins[] = {2, 4, 6};
+  uint32_t saved[3];
+  for (int i = 0; i < 3; ++i) {
+    saved[i] = NRF_P0->PIN_CNF[pins[i]];
+    NRF_P0->PIN_CNF[pins[i]] = GPIO_PIN_CNF_PULL_Pullup << GPIO_PIN_CNF_PULL_Pos;
+  }
+  uint32_t start = us_now();
+  while (us_now() - start < 1000u) {}
+  uint32_t levels = ~NRF_P0->IN;
+  for (int i = 0; i < 3; ++i) NRF_P0->PIN_CNF[pins[i]] = saved[i];
+  return ((levels >> 2) & 1) | ((levels >> 3) & 2) | ((levels >> 4) & 4);
+}
+
+static void wire_set(uint8_t mode)
+{
+  if (wire_mode) {
+    NRF_PPI->CHENCLR = 1u << 4;
+    NRF_GPIOTE->CONFIG[0] = 0;
+    NRF_P1->PIN_CNF[5] = GPIO_PIN_CNF_INPUT_Disconnect << GPIO_PIN_CNF_INPUT_Pos;
+    NRF_PPI->FORK[4].TEP = 0;
+    NRF_PPI->CHG[1] = 0;
+  }
+  wire_mode = mode;
+  wire = (wire_state){0};
+  wire_plan = 0;
+  if (!mode) return;
+  const uint32_t toggle = (5u << GPIOTE_CONFIG_PSEL_Pos) | (1u << GPIOTE_CONFIG_PORT_Pos)
+                        | (GPIOTE_CONFIG_POLARITY_Toggle << GPIOTE_CONFIG_POLARITY_Pos);
+  const uint32_t pull = GPIO_PIN_CNF_PULL_Pullup << GPIO_PIN_CNF_PULL_Pos;
+  if (mode == WS_DRIVE) {
+    /* Open drain, released initially. Disarm after one compare, even if
+       the link stops and TIMER3 wraps before another cycle is planned. */
+    NRF_P1->OUTSET = 1u << 5;
+    NRF_P1->PIN_CNF[5] = pull | (GPIO_PIN_CNF_DRIVE_S0D1 << GPIO_PIN_CNF_DRIVE_Pos)
+                            | (GPIO_PIN_CNF_DIR_Output << GPIO_PIN_CNF_DIR_Pos);
+    NRF_GPIOTE->CONFIG[0] = toggle | GPIOTE_CONFIG_MODE_Task | (1u << GPIOTE_CONFIG_OUTINIT_Pos);
+    NRF_PPI->CHG[1] = 1u << 4;
+    NRF_PPI->CH[4].EEP = (uint32_t)&NRF_TIMER3->EVENTS_COMPARE[3];
+    NRF_PPI->CH[4].TEP = (uint32_t)&NRF_GPIOTE->TASKS_OUT[0];
+    NRF_PPI->FORK[4].TEP = (uint32_t)&NRF_PPI->TASKS_CHG[1].DIS;
+  } else {
+    NRF_P1->PIN_CNF[5] = pull;
+    NRF_GPIOTE->CONFIG[0] = toggle | GPIOTE_CONFIG_MODE_Event;
+    NRF_PPI->CH[4].EEP = (uint32_t)&NRF_GPIOTE->EVENTS_IN[0];
+    NRF_PPI->CH[4].TEP = (uint32_t)&NRF_TIMER3->TASKS_CAPTURE[3];
+    NRF_GPIOTE->EVENTS_IN[0] = 0;
+    NRF_PPI->CHENSET = 1u << 4;
+  }
+}
+
+static void wire_cycle(int sync, int sat)
+{
+  if (!wire_mode) return;
+  wire_plan = sync ? sy_period() : period_us;
+  uint32_t next = t_c + period_us;
+  if (wire_mode == WS_DRIVE) {
+    __disable_irq();
+    NRF_PPI->CHENCLR = 1u << 4;
+    /* The next plan may be prepared before this boundary fires.
+       Arm the current start, never overwrite a pending next start. */
+    if ((int32_t)(t_c - us_now()) >= 10) {
+      NRF_TIMER3->EVENTS_COMPARE[3] = 0;
+      NRF_TIMER3->CC[3] = t_c;
+      NRF_PPI->CHENSET = 1u << 4;
+      wire.samples++;  /* compares armed, not proof of physical edges */
+    } else wire.rejected++;
+    __enable_irq();
+    return;
+  }
+  wire_expire(&wire, us_now(), wire_plan);
+  if (!NRF_GPIOTE->EVENTS_IN[0]) return;
+  NRF_GPIOTE->EVENTS_IN[0] = 0;
+  uint32_t edge = NRF_TIMER3->CC[3];
+  if (us_now() - edge > 2 * wire_plan) return;
+  /* RF still owns leader election, beacon turns, slot and relay budgets.
+     Never feed a follower's timing back into the RF leader. */
+  int track = wire_mode == WS_TRACK && sync && sy_mode == SY_FOLLOW &&
+              !sy_anchor_new && period_us == wire_plan;
+  int32_t trim = wire_sample(&wire, edge, next, wire_plan, track);
+  if (!trim || (int32_t)period_us + trim > (int32_t)PERIOD_MAX_US) return;
+  period_us = cycle_len = (uint32_t)((int32_t)period_us + trim);
+  if (sat) sat_len = period_us;
+  wire.trims++;
+}
+#endif
+
 void link_init(void)
 {
   NRF_TIMER3->MODE = 0; NRF_TIMER3->BITMODE = 3; NRF_TIMER3->PRESCALER = 4;   /* 1 MHz */
@@ -2490,6 +2586,9 @@ void link_init(void)
   uint32_t h = NRF_FICR->DEVICEID[0] * 2654435761u ^ NRF_FICR->DEVICEID[1];
   net_base = (h & 0x7F7F7F7Fu) | 0x01010101u;               /* per-dongle network address */
   fem_init();
+#if BOARD_NEKO_SYNC
+  wire_id = wire_read_id();
+#endif
   /* PPI, see the top of the file. The compare start and the one-shot turnaround stay off until an exchange
      arms them; the other channels are always on. Group 0 holds the turnaround (and the amplifier's, Holyiot);
      PPI_TURN's fork disables the group at the first DISABLED, so each fires once. */
@@ -2880,6 +2979,9 @@ void link_poll(void)
     if (!sy_anchor_new) sy_cnt = (uint8_t)(((j % (int32_t)SYNC_EVERY) + (int32_t)SYNC_EVERY) % (int32_t)SYNC_EVERY);
     sy_err = m; sy_hits++;
   }
+#if BOARD_NEKO_SYNC
+  wire_cycle(sync, sat);
+#endif
   int sy_rx = SY_RX_NONE;
   if (sync) {
     sy_schedule(&join, &sy_rx);
@@ -3175,6 +3277,23 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
     rc_sid = in[2]; rc_len = in[3]; memcpy(rc_buf, in + 4, rc_len); rc_seq++; rr_len = 0; rc_state = 1;
     d[0] = rc_state; d[1] = rc_seq;
     return 1;
+#if BOARD_NEKO_SYNC
+  case 0x45:  /* SW3 test v1. Read 0xff, writes require marker and expected strap ID. */
+    if (in[2] != 0xff) {
+      if (in[3] != 0x53 || in[4] != wire_id || !wire_allowed(wire_id, in[2])) {
+        *st = ST_BAD_ARG;
+        return 1;
+      }
+      wire_set(in[2]);
+    }
+    if (wire_plan) wire_expire(&wire, us_now(), wire_plan);
+    d[0] = 0x53; d[1] = 1; d[2] = wire_id; d[3] = wire_mode;
+    d[4] = wire.good; d[5] = sy_mode;
+    put32(d + 6, wire.samples); put32(d + 10, wire.rejected);
+    put32(d + 14, wire.interval); put32(d + 18, wire_plan);
+    put32(d + 22, (uint32_t)wire.error); put32(d + 26, wire.trims);
+    return 1;
+#endif
   /* in step with other dongles (fw 0x0035+): [1][1 off / 0 on] switches it (RAM only, tests), else reads: [mode 0 alone/1 leading/2 following][rank][cycle of 8]
      [slot / 8 us][slot count][error us s16][corrections u32][times it lost its leader u32][leader's base u32]
      [its beacon's lag us][dongles heard] */
