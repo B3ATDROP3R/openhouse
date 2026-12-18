@@ -89,3 +89,14 @@ static inline int wire_agrees(int32_t phase, int32_t rf, uint32_t period)
   if (d < 0) d = -d;
   return d <= 48 || (uint32_t)d + 48 >= period;
 }
+
+/* Hybrid only. A 1 MHz capture can alternate between adjacent ticks.
+   Keep the clock running unchanged inside the band. Outside it, move
+   halfway back (round towards centre). Zero replays the old controller. */
+#define WS_BAND_US 2u
+static inline int32_t wire_hybrid_trim(int32_t error, unsigned band)
+{
+  if (!band) return error == 1 || error == -1 ? -error : -error / 2;
+  if (error >= -(int32_t)band && error <= (int32_t)band) return 0;
+  return (error < 0 ? 1 - error : -1 - error) / 2;
+}

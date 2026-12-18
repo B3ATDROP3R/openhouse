@@ -42,6 +42,10 @@ def _exchange(fd, mode=255, expected=0, root=0, backup=0, save=False):
             raise OSError('disconnected')
         if r[:2] != packet[1:3]:
             continue
+        if mode == 0xfe:
+            if len(r) < 27 or r[2:6] != bytes([0, 0x53, 4, expected]):
+                raise OSError('expected hybrid follower timing diagnostics')
+            return r[3:]
         if len(r) < 3 + STATUS.size or r[2:5] != b'\x00S\x01':
             raise OSError('expected SW3 test firmware v1, command rejected or unsupported')
         status = STATUS.unpack_from(r, 3)
@@ -67,6 +71,14 @@ def show(path, status):
     counts = 'armed/skipped' if mode == 2 or (mode in (4, 6) and strap == 1) else 'samples/rejected'
     print(f'{path} id={strap} {MODES[mode]} RF={RF[rf]} {counts}={samples}/{rejected} '
           f'grid={good}/3 interval={interval}us plan={plan}us error={error:+}us trims={trims}')
+
+
+def timing_status(fd, strap):
+    if strap not in (3, 4):
+        raise ValueError('timing counters require a follower')
+    # Request byte 5 is 0xff for a read. Never change the live tolerance.
+    data = _exchange(fd, 0xfe, strap, 0xff)
+    return struct.unpack_from('<B5I', data, 3)
 
 
 def hybrid_status(fd):
@@ -134,6 +146,7 @@ def main():
                         help='monitor, track, hybrid and full enable ID 1 output. rf1 leads over RF only')
     parser.add_argument('--hub', help='exact USB hub path printed by status, e.g. 1-2.3')
     parser.add_argument('--save', action='store_true', help='save hybrid or off across resets')
+    parser.add_argument('--timing', action='store_true', help='show hybrid follower timing counters')
     parser.add_argument('--seconds', type=float, default=0)
     args = parser.parse_args()
     if args.action != 'status' and not args.hub:
@@ -161,6 +174,10 @@ def main():
                 if status[3] == 6:
                     saved, standby, pending, failures, disagreements = hybrid_status(fd)
                     print(f'  saved={saved} backup={standby} pending={pending} failovers={failures} disagreements={disagreements}')
+                    if args.timing and i in (3, 4):
+                        band, held, error, movement, used, trims = timing_status(fd, i)
+                        print(f'  tolerance={band}us held={held} abs_error_sum={error}us '
+                              f'abs_trim_sum={movement}us samples={used} trims={trims}')
             if time.monotonic() >= end:
                 break
             time.sleep(1)

@@ -2524,6 +2524,8 @@ int link_pairing(void) { return ms_ticks < pairing_until_ms; }
 /* SW3 experiment, off at reset. P1.05, GPIOTE 0, PPI 4/group 1,
    TIMER3 CC[3]. Neither a pin nor a PPI channel is claimed until opt-in. */
 static uint32_t wire_plan;
+static uint8_t wire_band = WS_BAND_US;
+static uint32_t wire_held, wire_abs_error, wire_abs_trim;
 
 static uint8_t wire_read_id(void)
 {
@@ -2564,6 +2566,8 @@ static void wire_set(uint8_t mode, uint32_t root, uint32_t backup)
   wire_mode = mode;
   wire = (wire_state){0};
   wire_plan = 0;
+  wire_band = WS_BAND_US;
+  wire_held = wire_abs_error = wire_abs_trim = 0;
   if (!mode || mode == WS_RF1) return;
   const uint32_t toggle = (5u << GPIOTE_CONFIG_PSEL_Pos) | (1u << GPIOTE_CONFIG_PORT_Pos)
                         | (GPIOTE_CONFIG_POLARITY_Toggle << GPIOTE_CONFIG_POLARITY_Pos);
@@ -3112,7 +3116,13 @@ void link_poll(void)
     /* small ones halved: one late beacon (USB at the leader) moved every cycle after it */
     int32_t corr = m > 150 ? P - m : m < -150 ? -m : -m / 2;
 #if BOARD_NEKO_SYNC
-    if (use_edge && (m == 1 || m == -1)) corr = -m;
+    if (use_edge && wire_mode == WS_HYBRID) {
+      /* Only qualified captures get here (|m| <= 64). No change to RF
+         anchors, phase acquisition, schedule labels or master failover. */
+      corr = wire_hybrid_trim(m, wire_band);
+      wire_abs_error += (uint32_t)(m < 0 ? -m : m);
+      if (m && !corr) wire_held++;
+    } else if (use_edge && (m == 1 || m == -1)) corr = -m;
 #endif
     sy_anchor_new = 0;
     if ((uint32_t)((int32_t)period_us + corr) > PERIOD_MAX_US) { corr = (int32_t)(PERIOD_MAX_US - period_us); sy_anchor_new = 1; }
@@ -3121,7 +3131,10 @@ void link_poll(void)
     /* the leader's cycle at sy_anchor is number 1 (after its beacon's): this one's number from the next's */
     const int32_t j = ((int32_t)(t_c + period_us - sy_anchor) + P / 2) / P;
 #if BOARD_NEKO_SYNC
-    if (use_edge && corr) wire.trims++;
+    if (use_edge && corr) {
+      wire.trims++;
+      if (wire_mode == WS_HYBRID) wire_abs_trim += (uint32_t)(corr < 0 ? -corr : corr);
+    }
 #endif
     // JOIN labels the turn in the eight-cycle schedule. When wired,
     // its timestamp never contributes to the phase correction.
@@ -3428,7 +3441,18 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
     d[0] = rc_state; d[1] = rc_seq;
     return 1;
 #if BOARD_NEKO_SYNC
-  case 0x45:  /* SW3 test v1. Read 0xff, writes require marker and expected strap ID. */
+  case 0x45:  /* SW3. Read 0xff, writes require marker and expected strap ID. */
+    /* Follower diagnostics and RAM-only A/B control, cleared on mode change.
+       [fe][53][strap][ff read / 0 original / 1..3 tolerance in us]. */
+    if (in[2] == 0xfe) {
+      if (in[3] != 0x53 || in[4] != wire_id || wire_mode != WS_HYBRID || wire_id == 1 ||
+          (in[5] != 0xff && in[5] > 3)) { *st = ST_BAD_ARG; return 1; }
+      if (in[5] != 0xff) wire_band = in[5];
+      d[0] = 0x53; d[1] = 4; d[2] = wire_id; d[3] = wire_band;
+      put32(d + 4, wire_held); put32(d + 8, wire_abs_error); put32(d + 12, wire_abs_trim);
+      put32(d + 16, wire_used); put32(d + 20, wire.trims);
+      return 1;
+    }
     if (in[2] != 0xff) {
       if (in[3] != 0x53 || in[4] != wire_id || !wire_allowed(wire_id, in[2])) {
         *st = ST_BAD_ARG;

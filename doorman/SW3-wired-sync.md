@@ -49,6 +49,30 @@ support saving. The original hybrid experiment is still called `track`.
   Telemetry resets on mode changes. Older firmware can erase the appended
   settings if it writes the pairing page.
 
+## Timing tolerance on hybrid followers
+
+A qualified capture within ±2 us of the planned start counts as a valid
+sample without moving the clock. Outside that band, the follower corrects
+half the error, rounding the adjustment up to the next whole microsecond.
+Qualification, RF recovery, the primary schedule and the other modes are
+unchanged. The tolerance trades a small phase offset for fewer adjustments.
+Read the cumulative counters while hybrid is running with
+
+    python3 doorman/tools/sw3_sync.py status --hub HUB --timing
+
+Compare deltas over the same interval. Divide absolute error sum by used
+samples for mean absolute phase error. Held counts nonzero errors accepted
+without a trim. Absolute trim sum measures the total clock movement. These
+are unsigned 32-bit counters, reset on mode change. RF corrections are
+reported separately. Timing diagnostics require the updated firmware.
+
+The optional 0x45 follower subcommand uses payload bytes FE 53 ID VALUE
+in a padded HID report. VALUE equal to FF reads, 0 restores the previous
+controller and 1 to 3 select a tolerance in microseconds for testing.
+This override is volatile. Re-entering hybrid restores the 2 us default.
+The reply data begins with 53 04 ID VALUE and five little-endian u32
+counters (held, absolute error, absolute trim, used samples, trims).
+
 ## Radio 1 as master
 
 The new modes require the extended 0x45 reply on all three radios. Use

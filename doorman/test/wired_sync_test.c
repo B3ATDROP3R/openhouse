@@ -31,6 +31,24 @@ int main(void)
   assert(wire_agrees(-5, 1992, 2000));
   assert(wire_agrees(8, -40, 2000));
   assert(!wire_agrees(8, -41, 2000));
+  for (int e = -64; e <= 64; ++e) {
+    assert(wire_hybrid_trim(e, 0) == ((e == -1 || e == 1) ? -e : -e / 2));
+    int c = wire_hybrid_trim(e, WS_BAND_US);
+    assert(!c == (e >= -2 && e <= 2));
+    assert(c == -wire_hybrid_trim(-e, WS_BAND_US));
+    assert(!c || (e*c < 0 && (e+c)*(e+c) < e*e));
+  }
+  for (int sign = -1; sign <= 1; sign += 2) {
+    int phase = sign * 64, changes = 0;
+    for (int i = 0; i < 20000; ++i) {
+      int c = wire_hybrid_trim(phase + (i & 1), WS_BAND_US);
+      phase += c;
+      if (c) changes++;
+      if (i % 100 == 0) phase += sign;
+      if (i > 10) assert(phase >= -4 && phase <= 4);
+    }
+    assert(changes < 120);
+  }
   wire_state s = {0};
   unsigned p = 2000, t = 0u - 2*p;
   for (int i = 0; i < 4; i++, t += p)

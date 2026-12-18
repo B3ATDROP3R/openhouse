@@ -110,6 +110,14 @@ class Control(unittest.TestCase):
         read.return_value = bytes([0x45, 128, 0]) + sw.STATUS.pack(*report)
         self.assertEqual(sw.command(13, 4, 3, 0x12345678), report)
         write.assert_called_with(13, bytes([0, 0x45, 128, 4, 83, 3, 120, 86, 52, 18]).ljust(65, bytes(1)))
+        counters = (2, 200, 202, 4, 300, 2)
+        read.return_value = bytes([0x45, 128, 0, 83, 4, 3]) + sw.struct.pack('<B5I', *counters)
+        self.assertEqual(sw.timing_status(13, 3), counters)
+        write.assert_called_with(13, bytes([0, 0x45, 128, 254, 83, 3, 255]).ljust(65, bytes(1)))
+        with self.assertRaises(OSError):
+            sw.timing_status(14, 4)
+        with self.assertRaises(ValueError):
+            sw.timing_status(11, 1)
         read.return_value = bytes([0x45, 128, 0]) + bytes(61)
         with self.assertRaises(OSError):
             sw.command(11)
