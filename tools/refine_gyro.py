@@ -11,12 +11,12 @@ import numpy as np
 from fit_gyro import inverse, multiply, rotation_vector
 
 
-def native_replay(path):
-    replay = ctypes.CDLL(str(path.resolve())).replay_gyro
+def native_replay(path, adaptive_accel=False):
+    replay = ctypes.CDLL(str(path.resolve())).replay_gyro_v2
     array = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags="C_CONTIGUOUS")
-    replay.argtypes = [array, ctypes.c_size_t, array, array]
+    replay.argtypes = [array, ctypes.c_size_t, array, array, ctypes.c_int]
     replay.restype = ctypes.c_int
-    return replay
+    return lambda x, count, matrix, q: replay(x, count, matrix, q, adaptive_accel)
 
 
 class Capture:
@@ -26,9 +26,13 @@ class Capture:
             samples = [[float(row[k]) for k in ("device_s", "ax", "ay", "az", "gx", "gy", "gz", "saturated")]
                        for row in csv.DictReader(f) if row["serial"] == serial]
         samples = np.asarray(samples)
-        if not len(samples) or not np.isfinite(samples).all() or samples[:, 7].any():
-            raise ValueError(f"{raw}: missing, clipped or invalid IMU data")
-        self.x = np.ascontiguousarray(samples[:, :7])
+        if not len(samples) or not np.isfinite(samples).all():
+            raise ValueError(f"{raw}: missing or invalid IMU data")
+        # Bits 0–2 flag unusable acceleration. Preserve the gyro and pass
+        # these masks to the live filter. Gyro clipping breaks integration.
+        if not np.isin(samples[:, 7], np.arange(8)).all():
+            raise ValueError(f"{raw}: clipped gyro or invalid saturation mask")
+        self.x = np.ascontiguousarray(samples)
         self.t = self.x[:, 0]
         if np.any(np.diff(self.t) <= 0):
             raise ValueError(f"{raw}: non-increasing IMU timestamps")
@@ -52,8 +56,9 @@ class Capture:
         self.moving = np.interp(self.u, self.t, speed) > .349  # about 20 degrees/s
         if self.moving.sum() < 200:
             raise ValueError(f"{reference}: insufficient motion")
+        self.end = self.t[speed > .349][-1]
 
-    def residual(self, p):
+    def differences(self, p):
         # p contains the row-major gyro matrix and a signed delay in milliseconds.
         q = np.empty((len(self.t), 4))
         matrix = np.ascontiguousarray(p[:9].reshape(3, 3))
@@ -70,7 +75,24 @@ class Capture:
         offsets = multiply(self.optical[self.align], inverse(b[self.align]))
         h = (offsets * np.sign(offsets @ offsets[0])[:, None]).mean(axis=0)
         b = multiply(np.broadcast_to(h / np.linalg.norm(h), b.shape), b)
-        return np.degrees(rotation_vector(multiply(b, inverse(self.optical))))[self.moving]
+        return multiply(b, inverse(self.optical))
+
+    def residual(self, p):
+        return np.degrees(rotation_vector(self.differences(p)[self.moving]))
+
+    def report(self, profile):
+        # All three estimates use the same optical poses and motion mask.
+        matrix = np.asarray(profile["matrix"]).ravel()
+        rest = (self.u >= self.end + 10) & (self.u < self.end + 15)
+        for label, params in (("original", np.r_[np.eye(3).ravel(), 0.]),
+                              ("matrix", np.r_[matrix, 0.]),
+                              ("matrix + delay", np.r_[matrix, profile["delay_ms"]])):
+            q = self.differences(params)
+            angle = np.degrees(np.linalg.norm(rotation_vector(q[self.moving]), axis=1))
+            yaw = (np.degrees(2 * np.arctan2(q[:, 2], q[:, 0])) + 180) % 360 - 180
+            post = f"{np.median(abs(yaw[rest])):.3f}" if rest.sum() >= 20 else "unavailable"
+            print(f"{label}: moving median {np.median(angle):.3f}, p95 {np.percentile(angle, 95):.3f}, "
+                  f"post-motion median absolute yaw {post} (degrees)")
 
 
 def refine(captures, matrix):
@@ -106,18 +128,30 @@ def main():
     ap.add_argument("serial")
     ap.add_argument("output", type=Path)
     ap.add_argument("--capture", type=Path, nargs=2, action="append", required=True, metavar=("RAW", "OPTICAL"))
+    ap.add_argument("--adaptive-accel", action="store_true", help="match lhviz adaptive tilt weighting")
+    ap.add_argument("--validate", type=Path, nargs=2, metavar=("RAW", "OPTICAL"),
+                    help="report errors on a separate recording without using it for fitting")
+    ap.add_argument("--merge", type=Path, help="carry other devices from this viewer profile into the output")
     args = ap.parse_args()
-    replay = native_replay(args.library)
     try:
+        replay = native_replay(args.library, args.adaptive_accel)
+        profiles = json.loads(args.merge.read_text()) if args.merge else {}
+        if not isinstance(profiles, dict):
+            ap.error("expected a serial to profile mapping")
+        if args.validate and any(a.samefile(b) for pair in args.capture for a, b in zip(pair, args.validate)):
+            ap.error("validation must use a different recording")
         m = np.asarray(json.loads(args.initial.read_text())[args.serial], dtype=float)
         if m.shape != (3, 3) or not np.isfinite(m).all() or abs(m - np.eye(3)).max() > .05:
             ap.error("expected a 3x3 starting matrix from fit_gyro.py")
         captures = [Capture(raw, opt, args.serial, replay) for raw, opt in args.capture]
         profile = refine(captures, m)
-    except (KeyError, ValueError, TypeError) as exc:
+        if args.validate:
+            Capture(*args.validate, args.serial, replay).report(profile)
+        profiles[args.serial] = profile
+    except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
         ap.error(str(exc))
     with args.output.open("x") as stream:
-        json.dump({args.serial: profile}, stream, indent=2)
+        json.dump(profiles, stream, indent=2)
         stream.write("\n")
 
 

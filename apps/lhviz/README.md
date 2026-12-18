@@ -141,7 +141,8 @@ sampling and optical tracking as well as sensor errors.
 For each training run, pair **imu.csv** from lhcapture with the optical-only
 lhviz log from that exact recording. Use multiple motion sequences, one
 continuous alignment per run, all axes, and an initial still period long
-enough to establish tracking. The fitter rejects clipped training data.
+enough to establish tracking. The fitter rejects clipped gyro data. When only acceleration clips, the
+replay skips that acceleration measurement and integrates the valid gyro.
 Reserve another run for validation.
 
 ```sh
@@ -164,3 +165,26 @@ at a reference time. This does not change integration intervals, extrapolate
 future poses, or correct accumulated yaw. The local quaternion in the CSV
 is still indexed by the original sample time. The fitted offset is relative
 to the particular reference pipeline and can include reference latency.
+
+### Validating and combining device profiles
+
+Rebuild `lh_gyro_replay` after changing the estimator or replay interface.
+Use `--adaptive-accel` if you plan to use that option in the viewer.
+The validation recording must be separate from every training run.
+For example, to add one device to a file of existing profiles:
+
+```sh
+python3 tools/refine_gyro.py build/lh_gyro_replay.so profile.json LHR-XXXXXXXX combined.json \
+  --capture training/imu.csv training-optical.csv --adaptive-accel \
+  --validate check/imu.csv check-optical.csv --merge existing.json
+lhviz --imu --adaptive-accel --gyro-profile combined.json
+```
+
+The optional `--merge` reads the other serials unchanged. The selected serial
+gets the new fit and the output must be a new file. The optional `--validate`
+reports orientation errors for the original rates, matrix alone, and matrix
+with delay. Each uses the same bias and tilt settings. The report uses the
+first second of aligned poses to establish a common frame, scores motion above
+20 degrees/s and reports absolute yaw 10–15 seconds after the last movement.
+It never adjusts the fit. Check for optical gaps and outliers before interpreting
+these results. Repeat with several movements before relying on a profile.
