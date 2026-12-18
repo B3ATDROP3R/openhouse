@@ -125,6 +125,7 @@ bool StartUpdaterApp(const std::vector<std::string>& args) {
 #include "runtime/mapped_input.hpp"
 #include <nlohmann/json.hpp>
 #include "raw_alignment.hpp"
+#include "imu_fallback.hpp"
 #include "steam_rooms.hpp"
 #include "room_publisher.hpp"
 #include "telemetry_server.hpp"
@@ -618,13 +619,13 @@ class Device : public ITrackedDeviceServerDriver {
   }
 
   // Tracked devices: called from the driver thread with the latest liblh data.
-  void Update(const lh::DeviceUpdate& u, double now) {
+  void Update(const lh::DeviceUpdate& u, double now, const lh::DevicePose* fallback = nullptr) {
     if (!Active()) return;
     DriverPose_t p{};
     const Eigen::Quaterniond rawRotation(rawFromWorld_.rotation());
     p.qWorldFromDriverRotation = {rawRotation.w(), rawRotation.x(), rawRotation.y(), rawRotation.z()};
     for (int i = 0; i < 3; ++i) p.vecWorldFromDriverTranslation[i] = rawFromWorld_.translation()[i];
-    const auto& pose = u.pose;
+    const auto& pose = fallback ? *fallback : u.pose;
     p.qDriverFromHeadRotation = Quat(pose.imuFromHead.orientation);
     for (int i = 0; i < 3; ++i) p.vecDriverFromHeadTranslation[i] = pose.imuFromHead.position[size_t(i)];
     p.qRotation = Quat(pose.worldFromImu.orientation);
@@ -643,7 +644,7 @@ class Device : public ITrackedDeviceServerDriver {
     p.result = static_cast<ETrackingResult>(int(pose.result));
     p.poseIsValid = pose.valid;
     p.deviceIsConnected = u.connected && u.enabled;
-    p.willDriftInYaw = false;
+    p.willDriftInYaw = fallback != nullptr;
     p.shouldApplyHeadModel = false;
     bool held = false;
     if (pose.valid) {
@@ -1520,7 +1521,33 @@ class Provider : public IServerTrackedDeviceProvider {
       std::filesystem::copy_file(reference, captureDir + "/lighthousedb.json", ec);
       Log("recording a diagnostic session to " + captureDir);
     }
-    session_ = lh::Session::Create(options);
+    const auto config = lh::platform::FsPath(lh::platform::ConfigDirectory());
+    fallback_.reset();
+    if (!replay_) {
+      try {
+        std::ifstream file(config / "imu-fallback.json");
+        if (file) {
+          const auto settings = nlohmann::json::parse(file);
+          const auto ids = settings.at("devices").get<std::vector<std::string>>();
+          if (!ids.empty() && settings.value("host", HostName()) == HostName()) {
+            std::ifstream profiles(config / "imu-profiles.json");
+            std::map<std::string, imu::GyroProfile> calibration;
+            if (profiles) calibration = imu::ReadProfiles(profiles);
+            fallback_ = std::make_unique<lh::openvr::ImuFallback>(ids, std::move(calibration));
+            Log("IMU fallback enabled for " + std::to_string(ids.size()) + " devices on " + HostName());
+          }
+        }
+      } catch (const std::exception& e) {
+        Log(std::string("IMU fallback disabled: ") + e.what());
+      }
+    }
+    if (fallback_) {
+      session_ = lh::runtime::CreateObservedSession(options, [this](const auto& id, const auto& sample, auto ref) {
+        fallback_->Observe(id, sample, ref.has_value(), SteadyNow());
+      });
+    } else {
+      session_ = lh::Session::Create(options);
+    }
     std::string error;
     poweredOffForExit_ = false;
     if (!session_->Start(&error)) {
@@ -1528,7 +1555,18 @@ class Provider : public IServerTrackedDeviceProvider {
       session_.reset();
       return VRInitError_Init_HmdNotFound;
     }
+    const auto marker = config / "record-next-imu";
+    std::error_code markerError;
+    if (fallback_ && captureDir.empty() && std::filesystem::is_regular_file(marker, markerError)) {
+      std::filesystem::rename(marker, config / "record-imu-started", markerError);
+      if (!markerError) recordWanted_ = imuRecording_ = true;
+      else Log("Cannot claim IMU recording marker: " + markerError.message());
+    }
     ApplyTuning(true);
+    if (imuRecording_ && recording_.empty()) {
+      imuRecording_ = recordWanted_ = false;
+      std::filesystem::rename(config / "record-imu-started", marker, markerError);
+    }
     Log("openhouse " + std::string(lh::kVersion) + ": liblh session started (" + std::string(options.replayPath.empty() ? "live USB" : "replay " + options.replayPath) +
         "); head-mounted displays: tracked by us, displayed through the stock driver when one is present");
     // A testing switch: it holds the filter only 20 ms behind the IMU, so light that comes later is dropped.
@@ -1642,6 +1680,10 @@ class Provider : public IServerTrackedDeviceProvider {
     step("session");
     session_.reset();
     g_recorder.Close();
+    fallback_.reset();
+    sources_.clear();
+    recording_.clear();
+    recordWanted_ = recorderForRecording_ = imuRecording_ = false;
     devices_.clear();
     snapshot_ = {};
     alignment_ = {};
@@ -1974,7 +2016,21 @@ class Provider : public IServerTrackedDeviceProvider {
       }
       for (const auto& u : updates) {
         auto found = devices_.find(u.serial);
-        if (found != devices_.end()) found->second->Update(u, SteadyNowFor(now));
+        if (found == devices_.end()) continue;
+        const double stamp = SteadyNowFor(now);
+        if (!fallback_) {
+          found->second->Update(u, stamp);
+          continue;
+        }
+        lh::DevicePose pose;
+        const char* source = fallback_->Apply(u, stamp, pose);
+        if (source && sources_[u.serial] != source) {
+          sources_[u.serial] = source;
+          Log("IMU source " + u.serial + " " + source);
+          if (g_recorder.On()) g_recorder.Line(nlohmann::json{
+              {"t", stamp}, {"device", u.serial}, {"source", source}}.dump());
+        }
+        found->second->Update(u, stamp, pose.valid ? &pose : nullptr);
       }
       AssignWandHands(updates);
       HandleCommands();
@@ -2098,6 +2154,9 @@ class Provider : public IServerTrackedDeviceProvider {
   std::mutex expectedMutex_;
   std::string expectedControllers_;  // ExpectedControllerType(), from Main for RunFrame
   std::deque<VREvent_t> hapticEvents_;
+  std::unique_ptr<lh::openvr::ImuFallback> fallback_;
+  std::map<std::string, std::string> sources_;
+  bool imuRecording_ = false;
   std::unique_ptr<lh::Session> session_;
   std::mutex radioMutex_;
   lh::Session* radioSession_ = nullptr;  // session_ while it can answer; under radioMutex_
@@ -3072,8 +3131,9 @@ class Provider : public IServerTrackedDeviceProvider {
       } else {
         session_->SetCapture("");
         if (recorderForRecording_) { g_recorder.Close(); recorderForRecording_ = false; }
-        Log("recording stopped: " + recording_ + "; saving the bug report");
-        SaveReport(recording_);
+        Log("recording stopped: " + recording_);
+        if (!imuRecording_) SaveReport(recording_);
+        imuRecording_ = false;
         recording_.clear();
       }
     }

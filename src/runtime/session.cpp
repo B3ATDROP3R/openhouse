@@ -984,7 +984,7 @@ void SessionImpl::OnImu(const DeviceId& id, const ImuSample& sample) {
   Touch(found->second, sample.time);
   found->second.tracker->OnImu(sample);
   Process(id, found->second);
-  if (observer_) observer_(id, sample, found->second.tracker->OpticalPose());
+  if (observer_ && !disableImuDevices_.count(id)) observer_(id, sample, found->second.tracker->OpticalPose());
   UpdateMixedRoom();
   UpdateScout();
   UpdateLightMode(id, found->second);

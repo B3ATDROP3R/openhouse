@@ -9,28 +9,13 @@
 #include "runtime/imu_observer.hpp"
 #include "optical_calibration.hpp"
 #include "tracking/imu_orientation.hpp"
+#include "tracking/imu_profiles.hpp"
 
 namespace imu {
 using Q = Eigen::Quaterniond;
 using Clock = std::chrono::steady_clock;
 using Ref = lh::runtime::OpticalReference;
 constexpr double degrees = 180.0 / 3.141592653589793;
-
-struct AccelProfile {
-  Eigen::Vector3d bias = Eigen::Vector3d::Zero();
-  Eigen::Vector3d scale = Eigen::Vector3d::Ones();
-
-  void Apply(lh::ImuSample& sample) const {
-    Eigen::Map<Eigen::Vector3d> a(sample.accel.data());
-    a = (a - bias).cwiseProduct(scale);
-  }
-};
-
-struct GyroProfile {
-  Eigen::Matrix3d matrix;
-  double delaySeconds = 0;
-  std::optional<AccelProfile> accel = std::nullopt;
-};
 
 struct Track {
   lh::ImuOrientation filter;

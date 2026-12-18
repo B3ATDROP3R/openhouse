@@ -327,3 +327,65 @@ TEST(ImuOrientation, AssistedTrackKeepsIndependentHistoryAndFreezesOnLoss) {
   EXPECT_EQ(t.calibration.Updates(), 0u);
 }
 }  // namespace
+
+#include "openvr/imu_fallback.hpp"
+
+namespace {
+TEST(ImuFallback, KeepTrackedPointRotateAndRecover) {
+  lh::openvr::ImuFallback f({"foot"}, {});
+  lh::DeviceUpdate u;
+  u.connected = true;
+  u.serial = "foot";
+  u.pose.valid = true;
+  u.pose.state = lh::TrackingState::Tracking;
+  u.pose.worldFromImu.position = {1,2,3};
+  u.pose.imuFromHead.position = {0.1,0,0};
+  lh::DevicePose out;
+  for (int i=0; i<=1000; ++i) f.Observe(u.serial, Sample(i*.004), true, i*.004);
+  EXPECT_STREQ(f.Apply(u,4,out),"optical");
+  EXPECT_FALSE(out.valid);
+  u.pose.valid = false;
+  u.pose.state = lh::TrackingState::Lost;
+  for (int i=1001; i<=1250; ++i) {
+    f.Observe(u.serial, Sample(i*.004,1), false, i*.004);
+    ASSERT_STREQ(f.Apply(u,i*.004,out),"imu");
+  }
+  ASSERT_TRUE(out.valid);
+  EXPECT_NEAR(out.worldFromImu.orientation[2],std::sin(.5),.003);
+  EXPECT_NEAR(out.worldFromHead.position[0],1.1,1e-9);
+  EXPECT_NEAR(out.worldFromImu.position[2],3+.1*std::sin(1.),.001);
+  EXPECT_EQ(out.hostTime,5);
+  u.pose.valid = true;
+  u.pose.state = lh::TrackingState::Tracking;
+  u.pose.worldFromImu.position[0] = 3;
+  for (int i=1251; i<=1315; ++i) {
+    f.Observe(u.serial, Sample(i*.004), true, i*.004);
+    out = {};
+    EXPECT_STREQ(f.Apply(u,i*.004,out),i<1314 ? "recover":"optical");
+    if (i==1282) { EXPECT_NEAR(out.worldFromHead.position[0],2.1,.02); }
+  }
+  EXPECT_FALSE(out.valid);
+  EXPECT_STREQ(f.Apply(u,6,out),"unarmed");
+  f.Observe(u.serial,Sample(5.264),false,6.01);
+  EXPECT_STREQ(f.Apply(u,6.01,out),"unarmed");
+}
+
+TEST(ImuFallback, RequiresFreshAnchorAndConnectedListedDevice) {
+  lh::openvr::ImuFallback f({"foot"}, {});
+  lh::DeviceUpdate u;
+  lh::DevicePose out;
+  u.serial = "other";
+  EXPECT_EQ(f.Apply(u,0,out),nullptr);
+  u.serial = "foot";
+  u.role = lh::DeviceRole::Hmd;
+  EXPECT_EQ(f.Apply(u,0,out),nullptr);
+  u.role = lh::DeviceRole::Tracker;
+  u.connected = true;
+  u.pose.state = lh::TrackingState::Lost;
+  for (int i=0;i<=1000;++i) f.Observe(u.serial,Sample(i*.004),false,i*.004);
+  EXPECT_STREQ(f.Apply(u,4,out),"unarmed");
+  u.connected = false;
+  EXPECT_STREQ(f.Apply(u,4,out),"offline");
+  EXPECT_FALSE(out.valid);
+}
+}  // namespace
