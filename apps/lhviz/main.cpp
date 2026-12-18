@@ -13,8 +13,10 @@
 #include <deque>
 #include <filesystem>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 #include "backends/imgui_impl_glfw.h"
@@ -177,7 +179,7 @@ ImVec4 RssiColor(int rssi) {
 int main(int argc, char** argv) {
   lh::SessionOptions options;
   bool imuMode = false, fixedBias = false;
-  std::string imuLog;
+  std::string imuLog, gyroFile;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
   double screenshotAfter = 0;
   std::string initialSelection;
@@ -189,6 +191,7 @@ int main(int argc, char** argv) {
     };
     if (a == "--replay") options.replayPath = next();
     else if (a == "--fixed-bias") imuMode = fixedBias = true;
+    else if (a == "--gyro-profile") { imuMode = true; gyroFile = next(); }
     else if (a == "--imu") imuMode = true;
     else if (a == "--optical-reference") { imuMode = true; options.disableImuDevices.push_back(next()); }
     else if (a == "--imu-log") { imuMode = true; imuLog = next(); }
@@ -199,7 +202,7 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--imu] [--fixed-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--gyro-profile FILE.json] [--fixed-bias] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
              "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
@@ -214,8 +217,30 @@ int main(int argc, char** argv) {
   if (imuMode) options.saveRoomMap = false;
   imu::Comparison comparison;
   comparison.adaptive = !fixedBias;
+  if (!gyroFile.empty()) {
+    try {
+      std::ifstream input(gyroFile);
+      const auto profiles = nlohmann::json::parse(input);
+      if (!profiles.is_object() || profiles.empty()) throw std::runtime_error("expected serial to matrix mapping");
+      for (const auto& [serial, rows] : profiles.items()) {
+        if (serial.empty() || !rows.is_array() || rows.size() != 3)
+          throw std::runtime_error("expected a serial and three rows");
+        Eigen::Matrix3d matrix;
+        for (int i = 0; i < 3; ++i) {
+          if (!rows[i].is_array() || rows[i].size() != 3) throw std::runtime_error("expected three columns");
+          for (int j = 0; j < 3; ++j) matrix(i,j) = rows[i][j].get<double>();
+        }
+        if (!matrix.allFinite() || (matrix - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() > 0.05)
+          throw std::runtime_error("expected a near-identity matrix (maximum coefficient change 0.05)");
+        comparison.calibration.emplace(serial, matrix);
+      }
+    } catch (const std::exception& e) {
+      fprintf(stderr, "Invalid gyro profile %s: %s\n", gyroFile.c_str(), e.what());
+      return 2;
+    }
+  }
   if (!imuLog.empty()) {
-    for (const auto& input : {options.replayPath, options.roomMapPath, options.steamDatabasePath}) {
+    for (const auto& input : {options.replayPath, options.roomMapPath, options.steamDatabasePath, gyroFile}) {
       std::error_code ec;
       if (!input.empty() && std::filesystem::equivalent(input, imuLog, ec)) {
         fprintf(stderr, "The IMU log must be separate from the input files.\n");

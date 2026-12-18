@@ -74,3 +74,34 @@ Angle is the shortest 3D rotation between poses. Yaw is the signed twist of
 the difference about world Y. Both are in degrees. Compare averages over a
 few seconds at rest, check for gaps and report motion separately. The angle
 includes optical noise and alignment error as well as inertial drift.
+
+## Optional per-device gyro calibration
+
+Use a recording with a stable optical reference and a single continuous alignment.
+Start with 15 seconds at rest, rotate around all three axes for 30–60 seconds
+while keeping the sensors visible, then set the device down for at least 15 seconds.
+Keep a second recording for validation. Substitute your serial and room map below.
+
+```sh
+lhviz --fast --replay training/input.lhraw --room roommap.json \
+  --optical-reference LHR-XXXXXXXX --imu-log training.csv
+python3 tools/fit_gyro.py training.csv LHR-XXXXXXXX profile.json
+lhviz --imu --gyro-profile profile.json
+```
+
+The fitter uses NumPy. Feed it an uncorrected log (omit --gyro-profile).
+It compares relative orientation changes over overlapping half-second windows.
+The robust least-squares fit estimates small scale and cross-axis corrections
+and a timing term to reduce sensitivity to latency. Only the correction matrix
+is saved. Use --diagonal on the Python command for scale only.
+
+The JSON maps a device serial to a 3 by 3 matrix in row order. After subtracting
+the gyro bias, the native viewer multiplies the body rate vector by this matrix.
+A matching card shows Calibrated. Unlisted devices keep their original rates.
+No calibration is written to a device, the room map or the SteamVR driver.
+
+Compare the second recording with and without --gyro-profile, using identical
+replay and reference options and separate CSV files. Check both movement
+error and residual yaw after setting the device down. Discard fits that fail
+to generalize. The coefficients are empirical and can include effects of
+sampling and optical tracking as well as sensor errors.

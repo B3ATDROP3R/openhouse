@@ -18,7 +18,7 @@ class ImuOrientation {
   const Vec& Bias() const { return bias_; }
   bool Learning() const { return learning_; }
 
-  void Add(const ImuSample& s, bool adaptive = true) {
+  void Add(const ImuSample& s, bool adaptive = true, const Eigen::Matrix3d* gyroMatrix = nullptr) {
     const Vec a(s.accel.data()), w(s.gyro.data());
     if (!std::isfinite(s.time) || !a.allFinite() || !w.allFinite() || s.saturated) {
       *this = {};
@@ -50,6 +50,7 @@ class ImuOrientation {
     if (adaptive) ObserveRest(a, w, dt);
     else ClearWindow();
     Vec rate = (prev_ + w) * 0.5 - bias_;
+    if (gyroMatrix) rate = *gyroMatrix * rate;  // calibrated sensor axes, after raw bias removal
     prev_ = w;
     // Correct only tilt. Suppress accelerometer feedback during fast motion.
     if (gravityError < 0.35 && rate.norm() < 0.5)

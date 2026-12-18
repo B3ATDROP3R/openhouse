@@ -85,6 +85,29 @@ TEST(ImuOrientation, MotionAndGapsDiscardPartialRestWindows) {
   EXPECT_FALSE(f.Learning());
 }
 
+TEST(ImuOrientation, GyroProfileCorrectsRatesAfterBiasOnlyForMatchingSerial) {
+  imu::Comparison comparison;
+  Eigen::Matrix3d matrix = Eigen::Matrix3d::Identity();
+  matrix(1,1) = 1.01;
+  matrix(2,1) = -0.012;
+  comparison.calibration.emplace("left", matrix);
+  for (auto id : {"left", "right"}) {
+    for (int i = 0; i <= 1000; ++i) comparison.Add(id, Sample(i * 0.004), {});
+    for (int i = 1001; i <= 1250; ++i) comparison.Add(id, Sample(i * 0.004, 1), {});
+    comparison.Add(id, Sample(5.004), {});
+  }
+  const V v = matrix * V::UnitY();
+  const auto& left = comparison.tracks.at("left");
+  const auto& right = comparison.tracks.at("right");
+  EXPECT_NEAR(left.filter.attitude.angularDistance(Q(Eigen::AngleAxisd(v.norm(), v.normalized()))), 0, 1e-8);
+  EXPECT_NEAR(right.filter.attitude.angularDistance(Q(Eigen::AngleAxisd(1, V::UnitY()))), 0, 1e-8);
+  EXPECT_NEAR((left.filter.Bias() - right.filter.Bias()).norm(), 0, 1e-10);
+  comparison.Add("left", Sample(6), {});
+  EXPECT_FALSE(left.filter.ready);
+  ASSERT_TRUE(left.gyroMatrix.has_value());
+  EXPECT_TRUE(left.gyroMatrix->isApprox(matrix));
+}
+
 TEST(ImuOrientation, MatchBufferedPoseAndPreserveDriftThroughBlackout) {
   imu::Track t;
   for (int i = 0; i <= 3500; ++i) {

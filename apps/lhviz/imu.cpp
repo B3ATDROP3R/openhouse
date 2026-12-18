@@ -64,6 +64,7 @@ void Card(float x, float y, float w, float h, const std::string& id, const Track
   const bool stale = !replay && Clock::now() - t.received > std::chrono::milliseconds(500);
   const bool paired = !stale && t.comparing;
   Label(x+22,y+17,21,white,id.c_str());
+  if (t.gyroMatrix && w > 490) Label(x+210,y+18,16,cyan,"Calibrated");
   char status[64];
   if (paired) std::snprintf(status,sizeof(status),"%.1f s aligned",t.last-t.start);
   else std::snprintf(status,sizeof(status),"%s", stale ? "Signal lost" :

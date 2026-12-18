@@ -17,6 +17,7 @@ constexpr double degrees = 180.0 / 3.141592653589793;
 
 struct Track {
   lh::ImuOrientation filter;
+  std::optional<Eigen::Matrix3d> gyroMatrix;
   std::deque<Ref> history;
   Q alignment = Q::Identity(), optical = Q::Identity(), matched = Q::Identity();
   Clock::time_point received;
@@ -40,7 +41,7 @@ struct Track {
 
   void Add(const lh::ImuSample& s, const std::optional<Ref>& ref, bool adaptive = true) {
     received = Clock::now();
-    filter.Add(s, adaptive);
+    filter.Add(s, adaptive, gyroMatrix ? &*gyroMatrix : nullptr);
     if (!filter.ready) {
       Reset();
       nextLog = s.time;
@@ -91,13 +92,19 @@ struct Track {
 struct Comparison {
   std::mutex mutex;
   std::map<std::string, Track> tracks;
+  std::map<std::string, Eigen::Matrix3d> calibration;
   std::ofstream csv;
   size_t rows = 0;
   bool adaptive = true;
 
   void Add(const std::string& id, const lh::ImuSample& s, std::optional<Ref> ref) {
     std::lock_guard lock(mutex);
-    auto& t = tracks[id];
+    auto [it, inserted] = tracks.try_emplace(id);
+    auto& t = it->second;
+    if (inserted) {
+      auto profile = calibration.find(id);
+      if (profile != calibration.end()) t.gyroMatrix = profile->second;
+    }
     t.Add(s, ref, adaptive);
     if (!csv.is_open() || !t.filter.ready || s.time < t.nextLog) return;
     t.nextLog = s.time + 0.019;
