@@ -1,4 +1,4 @@
-// lhviz — 3D visualizer for the lh runtime. Uses only the public liblh session API.
+// lhviz — 3D visualizer for the lh runtime.
 //
 //   lhviz                       live USB devices (SteamVR must not be running)
 //   lhviz --replay CAPTURE      replay a lhcapture recording (real time)
@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -21,6 +22,8 @@
 #include "imgui.h"
 #include "lh/angles.hpp"
 #include "lh/session.hpp"
+#include "imu.hpp"
+#include <thread>
 
 namespace {
 
@@ -173,6 +176,8 @@ ImVec4 RssiColor(int rssi) {
 
 int main(int argc, char** argv) {
   lh::SessionOptions options;
+  bool imuMode = false;
+  std::string imuLog;
   std::string screenshotPath;   // --screenshot FILE.ppm SECONDS: save one frame, then exit
   double screenshotAfter = 0;
   std::string initialSelection;
@@ -183,6 +188,9 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--replay") options.replayPath = next();
+    else if (a == "--imu") imuMode = true;
+    else if (a == "--optical-reference") { imuMode = true; options.disableImuDevices.push_back(next()); }
+    else if (a == "--imu-log") { imuMode = true; imuLog = next(); }
     else if (a == "--fast") options.replayRealtime = false;
     else if (a == "--room") options.roomMapPath = next();
     else if (a == "--steam-db") options.steamDatabasePath = next();
@@ -190,21 +198,52 @@ int main(int argc, char** argv) {
     else if (a == "--disable") options.disabledDevices.push_back(next());
     else if (a == "--screenshot") { screenshotPath = next(); screenshotAfter = std::stod(next()); }
     else if (a == "--help" || a == "-h") {
-      printf("usage: lhviz [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
+      printf("usage: lhviz [--imu] [--imu-log CSV] [--optical-reference SERIAL]... [--replay CAPTURE.lhraw [--fast]] [--room roommap.json] [--steam-db lighthousedb.json|-]\n"
              "             [--disable SERIAL]... [--select SERIAL] [--screenshot FILE.ppm SECONDS]\n"
+             "IMU mode compares orientations. Keep still for three seconds. Fast replay with --imu-log runs headless.\n"
              "Devices can also be enabled/disabled in the device table (saved for live sessions).\n");
       return 0;
     } else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
   }
 
-  auto session = lh::Session::Create(options);
+  if (!options.disableImuDevices.empty() && options.replayPath.empty()) {
+    fprintf(stderr, "--optical-reference requires --replay\n");
+    return 2;
+  }
+  if (imuMode) options.saveRoomMap = false;
+  imu::Comparison comparison;
+  if (!imuLog.empty()) {
+    for (const auto& input : {options.replayPath, options.roomMapPath, options.steamDatabasePath}) {
+      std::error_code ec;
+      if (!input.empty() && std::filesystem::equivalent(input, imuLog, ec)) {
+        fprintf(stderr, "The IMU log must be separate from the input files.\n");
+        return 2;
+      }
+    }
+    comparison.csv.open(imuLog);
+    if (!comparison.csv) { fprintf(stderr, "Cannot open IMU log\n"); return 1; }
+    comparison.csv << "serial,device_s,w,x,y,z,segment,reference_s,elapsed_s,angle_deg,yaw_deg,"
+                      "imu_w,imu_x,imu_y,imu_z,lh_w,lh_x,lh_y,lh_z\n";
+  }
+  auto session = imuMode ? lh::runtime::CreateObservedSession(options,
+      [&](const auto& id, const auto& s, auto ref) { comparison.Add(id, s, ref); })
+      : lh::Session::Create(options);
   std::string error;
   if (!session->Start(&error)) { fprintf(stderr, "lhviz: %s\n", error.c_str()); return 1; }
+
+  if (!imuLog.empty() && !options.replayPath.empty() && !options.replayRealtime && screenshotPath.empty()) {
+    while (!session->Finished()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    for (const auto& event : session->PollEvents())
+      if (event.level == lh::LogLevel::Error) fprintf(stderr, "%s\n", event.text.c_str());
+    session->Stop();
+    comparison.csv.flush();
+    return comparison.csv && comparison.rows > 0 ? 0 : 1;
+  }
 
   glfwSetErrorCallback([](int, const char* text) { fprintf(stderr, "GLFW: %s\n", text); });
   if (!glfwInit()) return 1;
   glfwWindowHint(GLFW_SAMPLES, 4);
-  GLFWwindow* window = glfwCreateWindow(1500, 900, "lhviz — lh runtime", nullptr, nullptr);
+  GLFWwindow* window = glfwCreateWindow(1500, 900, imuMode ? "lhviz - IMU comparison" : "lhviz — lh runtime", nullptr, nullptr);
   if (!window) { glfwTerminate(); return 1; }
   glfwMakeContextCurrent(window);
   glfwSwapInterval(1);
@@ -240,6 +279,33 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     ImGuiIO& io = ImGui::GetIO();
+
+    int fw, fh;
+    glfwGetFramebufferSize(window, &fw, &fh);
+    auto finishFrame = [&] {
+      ImGui::Render();
+      ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+      if (!screenshotPath.empty() && glfwGetTime() > screenshotAfter) {
+        std::vector<unsigned char> pixels(size_t(fw) * size_t(fh) * 3);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, fw, fh, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+        if (FILE* f = std::fopen(screenshotPath.c_str(), "wb")) {
+          std::fprintf(f, "P6\n%d %d\n255\n", fw, fh);
+          for (int y = fh - 1; y >= 0; --y) std::fwrite(&pixels[size_t(y) * size_t(fw) * 3], 1, size_t(fw) * 3, f);
+          std::fclose(f);
+        }
+        glfwSetWindowShouldClose(window, 1);
+      }
+      glfwSwapBuffers(window);
+    };
+    if (imuMode) {
+      glViewport(0, 0, fw, fh);
+      glClearColor(0.04f, 0.06f, 0.10f, 1);
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      comparison.Draw(!options.replayPath.empty());
+      finishFrame();
+      continue;
+    }
 
     // ---- camera input (when the mouse is over the 3D view) ----------------------
     if (!io.WantCaptureMouse) {
@@ -293,8 +359,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- 3D scene -------------------------------------------------------------------
-    int fw, fh;
-    glfwGetFramebufferSize(window, &fw, &fh);
+
     camera.Update(fw, fh);
     glViewport(0, 0, fw, fh);
     glClearColor(0.07f, 0.08f, 0.1f, 1);
@@ -665,20 +730,7 @@ int main(int argc, char** argv) {
     ImGui::EndChild();
     ImGui::End();
 
-    ImGui::Render();
-    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
-    if (!screenshotPath.empty() && glfwGetTime() > screenshotAfter) {
-      std::vector<unsigned char> pixels(size_t(fw) * size_t(fh) * 3);
-      glPixelStorei(GL_PACK_ALIGNMENT, 1);
-      glReadPixels(0, 0, fw, fh, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-      if (FILE* f = std::fopen(screenshotPath.c_str(), "wb")) {
-        std::fprintf(f, "P6\n%d %d\n255\n", fw, fh);
-        for (int y = fh - 1; y >= 0; --y) std::fwrite(&pixels[size_t(y) * size_t(fw) * 3], 1, size_t(fw) * 3, f);
-        std::fclose(f);
-      }
-      glfwSetWindowShouldClose(window, 1);
-    }
-    glfwSwapBuffers(window);
+    finishFrame();
   }
 
   session->Stop();

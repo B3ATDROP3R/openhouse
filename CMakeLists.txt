@@ -387,8 +387,8 @@ if(LH_BUILD_VIEWER)
     target_link_libraries(lh_ui_fonts PUBLIC lh_imgui lh_i18n)
     install(DIRECTORY "${LH_FONT_DIR}/licenses/" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/openhouse/fusion-pixel")
 
-    add_executable(lhviz apps/lhviz/main.cpp $<TARGET_OBJECTS:lh_runtime>)
-    target_include_directories(lhviz PRIVATE include)
+    add_executable(lhviz apps/lhviz/main.cpp apps/lhviz/imu.cpp $<TARGET_OBJECTS:lh_runtime>)
+    target_include_directories(lhviz PRIVATE include src)
     target_link_libraries(lhviz PRIVATE lh_imgui lh_tracking Ceres::ceres Eigen3::Eigen nlohmann_json::nlohmann_json)
     if(LH_BUILD_USB)
       target_link_libraries(lhviz PRIVATE lh_usb)
@@ -519,6 +519,7 @@ if(LH_BUILD_TESTS)
     tests/unit/test_tracker.cpp
     tests/unit/test_direct_filter.cpp
     tests/unit/test_disable_imu.cpp
+    tests/unit/test_imu_orientation.cpp
     tests/unit/test_disambiguator_sob.cpp
     tests/unit/test_pulse_sorter.cpp
     tests/unit/test_mixed_light.cpp

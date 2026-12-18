@@ -24,6 +24,7 @@
 #include "common/doorman_channel_settings.hpp"
 #include "device_role.hpp"
 #include "device_tracker.hpp"
+#include "imu_observer.hpp"
 #include "index_input.hpp"
 #include "lh/angles.hpp"
 #include "lh/input_sink.hpp"
@@ -190,7 +191,8 @@ class SessionImpl final : public Session, public InputSinkBase {
     std::lock_guard lock(mutex_);
     Emit(SessionEventType::Log, "", text, level);
   }
-  explicit SessionImpl(SessionOptions options) : options_(std::move(options)) {
+  explicit SessionImpl(SessionOptions options, ImuObserver observer = {})
+      : options_(std::move(options)), observer_(std::move(observer)) {
     air_ = AirExperiment::FromEnv({
         [this](const DeviceId& id, const ImuSample& s) { airForward_ = true; OnImu(id, s); airForward_ = false; },
         [this](const DeviceId& id, const Lh2BeamWord& w) { airForward_ = true; OnLh2BeamWord(id, w); airForward_ = false; },
@@ -462,6 +464,7 @@ class SessionImpl final : public Session, public InputSinkBase {
   double HostTime(const Device& d, double deviceTime) const { return deviceTime + d.clockOffset; }
 
   SessionOptions options_;
+  ImuObserver observer_;
   mutable std::mutex mutex_;
   std::map<DeviceId, Device> devices_;
   std::map<uint32_t, SessionBase> bases_;
@@ -981,6 +984,7 @@ void SessionImpl::OnImu(const DeviceId& id, const ImuSample& sample) {
   Touch(found->second, sample.time);
   found->second.tracker->OnImu(sample);
   Process(id, found->second);
+  if (observer_) observer_(id, sample, found->second.tracker->OpticalPose());
   UpdateMixedRoom();
   UpdateScout();
   UpdateLightMode(id, found->second);
@@ -2316,6 +2320,10 @@ bool SessionImpl::SaveRoom(std::string* error) {
   if (!room_.Save(roomPath_, error)) return false;
   room_.ClearDirty();
   return true;
+}
+
+std::unique_ptr<Session> CreateObservedSession(const SessionOptions& options, ImuObserver observer) {
+  return std::make_unique<SessionImpl>(options, std::move(observer));
 }
 
 }  // namespace runtime

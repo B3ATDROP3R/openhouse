@@ -27,6 +27,7 @@
 
 #include "lh/session.hpp"
 #include "room_map.hpp"
+#include "imu_observer.hpp"
 #include "room_solver.hpp"
 #include "tracking/lighthouse_direct.hpp"
 #include "tracking/tracking_source.hpp"
@@ -104,6 +105,7 @@ class DeviceTracker {
   void Process();
 
   TrackerOutput Output() const;
+  std::optional<OpticalReference> OpticalPose() const;
   // TDM/disambiguator counters for diagnostics (no effect on tracking).
   const lh::tdm::TdmStats& SourceStats() const { return source_.Stats(); }
   uint64_t FramesHandled() const { return framesHandled_; }

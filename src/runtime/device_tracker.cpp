@@ -1002,6 +1002,16 @@ void DeviceTracker::CheckHealth() {
   ResetFilter();
 }
 
+// Compare at the filter timestamp, before display prediction or smoothing.
+std::optional<OpticalReference> DeviceTracker::OpticalPose() const {
+  if (!filter_->Bootstrapped() || Now() - filter_->LastOpticalTime() > kOutOfRangeAge ||
+      filter_->Time() - filter_->LastOpticalTime() > 0.05) return {};
+  const auto* base = room_->Base(filter_->BaseSerial(0));
+  if (!base) return {};
+  const auto pose = base->worldFromBase * BaseFromImu(filter_->Filter().x);
+  return OpticalReference{filter_->Time(), Eigen::Quaterniond(pose.linear()).normalized()};
+}
+
 TrackerOutput DeviceTracker::RawOutput() const {
   TrackerOutput out;
   out.deviceTime = filter_->Time();

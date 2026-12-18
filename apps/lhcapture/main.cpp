@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #ifdef _WIN32
@@ -206,9 +207,10 @@ const std::vector<ModePhase> kLh2Phases = {
 };
 
 int Usage() {
-  std::cout << "usage: lhcapture [OUTPUT_DIRECTORY] [--seconds N] [--imu-test]\n"
+  std::cout << "usage: lhcapture [OUTPUT_DIRECTORY] [--seconds N] [--imu-test | --imu-lh2]\n"
                "       --imu-test saves imu.csv with raw acceleration (m/s^2), gyro (rad/s) and cumulative\n"
                "                  optical counts. No light required. Does not change base station power.\n"
+               "       --imu-lh2 also selects Lighthouse 2.0 on wireless trackers for comparison replay.\n"
                "       lhcapture --check [CAPTURE.lhraw] live (or recorded) sync-flash layout, records nothing\n"
                "       lhcapture OUTPUT_DIRECTORY --scenario NAME [--config TEXT]\n"
                "                                         guided ~2 min recording with timed phases\n\n"
@@ -230,6 +232,7 @@ int Usage() {
 int Run(int argc, char** argv) {
   fs::path output;
   double seconds = 0;
+  bool imuLh2 = false;
   bool imuTest = false, check = false, modeTest = false, lh2 = false;
   std::string scenario, config;
   for (int i = 1; i < argc; ++i) {
@@ -243,6 +246,7 @@ int Run(int argc, char** argv) {
         throw std::runtime_error("invalid duration");
     } else if (arg == "--check") check = true;
     else if (arg == "--imu-test") imuTest = true;
+    else if (arg == "--imu-lh2") imuTest = imuLh2 = true;
     else if (arg == "--mode-test") modeTest = true;
     else if (arg == "--lh2") modeTest = lh2 = true;
     else if (arg == "--scenario" || arg == "--config") {
@@ -329,6 +333,7 @@ int Run(int argc, char** argv) {
   lh::usb::UsbTransportOptions options;
   if (imuTest) {
     session["imu_csv"] = "imu.csv";
+    if (imuLh2) session["optical_mode"] = 1;
     counters.imuCsv.open(path / "imu.csv");
     if (!counters.imuCsv) throw std::runtime_error("cannot create imu.csv");
     counters.imuCsv << std::setprecision(15)
@@ -360,6 +365,7 @@ int Run(int argc, char** argv) {
   size_t phase = 0;
   double phaseEnd = ready;
   int modePhase = 0, toggleMode = 0;
+  std::set<std::string> configured;
   double nextToggle = 0;
   Json syncLog = Json::array();
   bool stdinOpen = true;
@@ -388,6 +394,11 @@ int Run(int argc, char** argv) {
       mark(std::string("phase:") + p.name);
       std::cout << "\a\n>>> [" << phase << "/" << kScenarioPhases.size() << "] " << p.instruction
                 << " (" << p.seconds << " s)\n\n" << std::flush;
+    }
+    if (imuLh2 && Now() >= nextToggle) {
+      for (const auto& serial : counters.Attached())
+        if (configured.insert(serial).second) transport.SetOpticalSubProtocol(serial, 1);
+      nextToggle = Now() + 1;
     }
     if (modeTest) {
       const auto setMode = [&](int mode) {
@@ -464,6 +475,7 @@ int Run(int argc, char** argv) {
   Save(path / "session.json", session);
   std::cout << (healthy ? "Saved: " : "CAPTURE FAILED: ") << path << '\n';
   if (imuTest && !hasImu) std::cerr << "Warning: no IMU samples recorded.\n";
+  if (imuLh2 && !hasLh2) std::cerr << "Warning: no LH2 words recorded.\n";
   if (!imuTest && (!hasImu || !hasLight))
     std::cerr << "Warning: missing IMU or " << (lh2 ? "LH2" : "LH1") << " light input; keep this session but check that the controller/bases were on.\n";
   if (!healthy) throw std::runtime_error("capture write/flush failure");
