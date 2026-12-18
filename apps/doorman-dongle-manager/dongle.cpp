@@ -377,10 +377,21 @@ void Dongle::Poll(double now) {
     // Only a receiver's radios ask (their page shows it).
     bool receiverRadio = false;
     { std::lock_guard lock(mutex_); receiverRadio = state_.ReceiverRadio(); }
-    if (receiverRadio && fwNow >= 0x0058 && Snapshot().board == 24) {
+    bool sw3 = false;
+    if (receiverRadio && fwNow >= 0x0035) {
+      const uint8_t read = 0;
+      if (Command(0x44, &read, 1, &r) && r.data.size() >= 21) {
+        std::lock_guard lock(mutex_);
+        sw3 = r.status == 0 && state_.board == 24 && std::memcmp(r.data.data() + 34, "SW3\1", 4) == 0;
+        state_.syncMode = r.data[0];
+        state_.syncRank = r.data[1];
+        state_.syncPeers = r.data[20];
+      }
+    }
+    if (receiverRadio && fwNow >= 0x0035) {
       const uint8_t read = 0xff;
       DongleState::WiredSync w;
-      if (Command(0x45, &read, 1, &r) && !r.status) {
+      if (sw3 && Command(0x45, &read, 1, &r) && !r.status) {
         const auto* b = r.data.data();
         if (b[0] == 0x53 && b[1] == 1 && b[50] == 2 && b[51] == 3) {
           w.id = b[2]; w.mode = b[3]; w.grid = b[4]; w.role = b[5];
@@ -391,15 +402,6 @@ void Dongle::Poll(double now) {
       }
       std::lock_guard lock(mutex_);
       state_.wire = w;
-    }
-    if (receiverRadio && fwNow >= 0x0035) {
-      const uint8_t read = 0;
-      if (Command(0x44, &read, 1, &r) && r.data.size() >= 21) {
-        std::lock_guard lock(mutex_);
-        state_.syncMode = r.data[0];
-        state_.syncRank = r.data[1];
-        state_.syncPeers = r.data[20];
-      }
     }
     if (fwNow >= 0x002C && Command(0x38, nullptr, 0, &r)) {   // the radios it remembers: [n][u32 per slot]
       std::lock_guard lock(mutex_);

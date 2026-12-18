@@ -1565,9 +1565,7 @@ void Ui::ApplyChannelPolicy(const std::string& note) {
     std::vector<std::shared_ptr<Dongle>> dongles;
     for (const auto& dg : manager_.Dongles()) {
       const auto snap = dg->Snapshot();
-      // An idle board 24 radio may be auto-repeating until its tracker returns.
-      const bool reserve = channelPolicy_.stableMultiReceiver && snap.board == 24;
-      if (snap.role == 1 || (snap.roleRunning == 1 && !reserve)) continue;
+      if (snap.roleRunning == 1 || snap.role == 1) continue;  // repeaters follow their main over the air
       dongles.push_back(dg);
     }
     std::sort(dongles.begin(), dongles.end(), [](const auto& a, const auto& b) { return a->Serial() < b->Serial(); });
@@ -2078,11 +2076,11 @@ void Ui::Channels(const DongleState& d) {
   // Four-way split (driver side, saved in settings.json): for receivers with 4+ radios side by side.
   ImGui::Spacing();
   ImGui::SeparatorText(TR("Several dongles side by side"));
-  if (ImGui::Checkbox(TR("Keep channel groups fixed on synced Multi Receivers"), &channelPolicy_.stableMultiReceiver))
-    ApplyChannelPolicy(channelPolicy_.stableMultiReceiver ? TR("Fixed Multi Receiver groups on") : TR("Automatic channel groups restored"));
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-    ImGui::SetTooltip("%s", TR("Reserve channels for each connected Multi Receiver radio (board 24), even when its tracker is off. "
-                               "The radio can still skip noisy channels within its group."));
+  if (d.wire.id && ImGui::Checkbox(TR("Keep SW3 channel groups fixed"), &channelPolicy_.stableMultiReceiver))
+    ApplyChannelPolicy(channelPolicy_.stableMultiReceiver ? TR("Fixed SW3 groups on") : TR("Automatic channel groups restored"));
+  if (d.wire.id && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    ImGui::SetTooltip("%s", TR("Reserve channels for all three radios when this wired SW3 is the only receiver. "
+                               "Each radio can still skip noisy channels."));
   if (ImGui::Checkbox(TR("Split channels four ways (4 channels each instead of 3 shared blocks)"), &channelPolicy_.fourWaySplit))
     ApplyChannelPolicy(channelPolicy_.fourWaySplit ? TR("Four-way channel split on") : TR("Three-way channel split restored"));
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))

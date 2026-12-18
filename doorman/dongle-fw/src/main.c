@@ -410,8 +410,13 @@ static int handle(const uint8_t *in, uint16_t len, uint8_t *out, uint8_t *action
     case CMD_CLEAR_CRASH: crash->magic = 0; NRF_POWER->GPREGRET2 = 0; break;
     case CMD_RADIO_RSSI_SCAN: if (len < 3) st = ST_BAD_ARG; break;   /* runs between cycles */
     default:
-#if BOARD_NEKO_SYNC
-        if (in[0] == 0x45 && (len < 5 || (in[2] != 0xff && in[2] >= 4 && len < 9) || ((in[2] == 6 || in[2] == 0) && len < 14))) { st = ST_BAD_ARG; break; }
+#if BOARD_SW3
+        /* 0x45 is local to the SW3 USB interface. Never accept pin or
+           persistence changes through an over-the-air command. */
+        if (in[0] == 0x45 && (cmd_remote || len < 3 || (in[2] != 0xff && len < 14))) {
+            st = ST_BAD_ARG;
+            break;
+        }
 #endif
         if (!link_cmd(in, d, &st)) st = ST_BAD_CMD;
     }

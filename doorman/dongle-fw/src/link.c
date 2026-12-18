@@ -97,7 +97,7 @@ typedef struct { uint8_t id[8]; uint32_t radio; uint8_t slot, used; uint16_t key
 typedef struct {
   uint32_t magic, pad; role_store_t r; pair_entry_t e[PAIR_LIST_MAX];
   uint32_t kmagic; uint8_t master[32]; uint16_t ep_hi[PAIR_LIST_MAX]; uint32_t kx_reserved;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   uint32_t ws_master, ws_backup, ws_check;
 #endif
 } pair_list_t;
@@ -1217,13 +1217,12 @@ static int auto_may_listen(int n)
          (ms_ticks - own_dev_ms >= AUTO_IDLE_MS || !pairs.used) &&   /* nothing paired: nothing to wait for */
          ms_ticks - auto_listen_ms >= AUTO_LISTEN_EVERY;
 }
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
 #include "wired_sync.h"
 static uint8_t wire_id, wire_mode, wire_replan;
 static uint32_t wire_master, wire_backup, wire_seen, wire_failures, wire_disagree;
 static uint8_t wire_standby, wire_confirm;
 static wire_state wire;
-static int wire_timed(void) { return wire_mode == WS_FULL || wire_mode == WS_HYBRID; }
 static uint32_t wire_root, wire_used, wire_coast, wire_rf;
 #else
 #define wire_root 0u
@@ -1327,7 +1326,7 @@ static void sy_heard(const uint8_t *p, int n, uint32_t ta)
   sy_peer[k].r8 = p[34];
   /* the leader's beacon: its next cycle starts 700 us after the beacon's start (its address - TX_ADDR_US - its
      own lag, p[33]) */
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   /* A backup never drives the wire. Return after consecutive primary JOINs. */
   if (wire_mode == WS_HYBRID && nb == wire_master && (p[30] & DML_SYNC_F_LEAD) && p[31] && p[32]) {
     if (wire_standby && (ms_ticks - wire_seen > 400u || !wire_confirm)) {
@@ -1419,7 +1418,7 @@ static void sy_window(int beacon, int listen)
 }
 static int sy_discover_due(int n)
 {
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   /* In backup mode the two leaders may beacon on coincident turns.
      Scan for the primary periodically even if normal JOIN windows miss it. */
   if (wire_standby && !sy_off && ms_ticks - sy_disc_ms >=
@@ -1486,7 +1485,7 @@ static void sy_decide(int n, int sat)
     if (!announced && (!sy_slot8 || sy_cnt == 0)) { sy_slot8 = sy_next_slot8; sy_n = sy_next_n; sy_r8 = sy_next_r8; }   /* starting to lead */
     sy_rank = 0;
   } else if (sy_mode == SY_FOLLOW) {                        /* its place for a beacon: after the ones below it */
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
     if (wire_root) { sy_rank = wire_id == 3 || wire_standby ? 1 : 2; return; }
 #endif
     int r = 1;
@@ -2519,12 +2518,11 @@ uint32_t link_led_state(void)
 int link_pairing(void) { return ms_ticks < pairing_until_ms; }
 
 /* ---------------- main-loop entry points ---------------- */
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
 
-/* SW3 experiment, off at reset. P1.05, GPIOTE 0, PPI 4/group 1,
+/* SW3 only, opt-in. P1.05, GPIOTE 0, PPI 4/group 1,
    TIMER3 CC[3]. Neither a pin nor a PPI channel is claimed until opt-in. */
 static uint32_t wire_plan;
-static uint8_t wire_band = WS_BAND_US;
 static uint32_t wire_held, wire_abs_error, wire_abs_trim;
 
 static uint8_t wire_read_id(void)
@@ -2542,14 +2540,9 @@ static uint8_t wire_read_id(void)
   return ((levels >> 2) & 1) | ((levels >> 3) & 2) | ((levels >> 4) & 4);
 }
 
-static int wire_driving(void)
-{
-  return wire_mode == WS_DRIVE || (wire_timed() && wire_id == 1);
-}
-
 static void wire_set(uint8_t mode, uint32_t root, uint32_t backup)
 {
-  if (wire_mode && wire_mode != WS_RF1) {
+  if (wire_mode) {
     NRF_PPI->CHENCLR = 1u << 4;
     NRF_GPIOTE->CONFIG[0] = 0;
     NRF_P1->PIN_CNF[5] = GPIO_PIN_CNF_INPUT_Disconnect << GPIO_PIN_CNF_INPUT_Pos;
@@ -2566,13 +2559,12 @@ static void wire_set(uint8_t mode, uint32_t root, uint32_t backup)
   wire_mode = mode;
   wire = (wire_state){0};
   wire_plan = 0;
-  wire_band = WS_BAND_US;
   wire_held = wire_abs_error = wire_abs_trim = 0;
-  if (!mode || mode == WS_RF1) return;
+  if (!mode) return;
   const uint32_t toggle = (5u << GPIOTE_CONFIG_PSEL_Pos) | (1u << GPIOTE_CONFIG_PORT_Pos)
                         | (GPIOTE_CONFIG_POLARITY_Toggle << GPIOTE_CONFIG_POLARITY_Pos);
   const uint32_t pull = GPIO_PIN_CNF_PULL_Pullup << GPIO_PIN_CNF_PULL_Pos;
-  if (wire_driving()) {
+  if (wire_id == 1) {
     /* Open drain, released initially. Disarm after one compare, even if
        the link stops and TIMER3 wraps before another cycle is planned. */
     NRF_P1->OUTSET = 1u << 5;
@@ -2593,8 +2585,7 @@ static void wire_set(uint8_t mode, uint32_t root, uint32_t backup)
   }
 }
 
-/* One phase authority. A single missed capture coasts on the last
-   schedule. Missing edges for three periods allow RF recovery. */
+/* Use RF anchors until three consecutive captures agree with the schedule. */
 static int wire_phase_sample(int32_t *error)
 {
   uint32_t p = sy_period(), prev = wire_plan ? wire_plan : p;
@@ -2606,68 +2597,44 @@ static int wire_phase_sample(int32_t *error)
     if (us_now() - edge <= 2 * prev && (!wire.have || edge != wire.last)) {
       uint32_t dt = edge - wire.last;
       wire.samples++;
-      if (wire.have && dt < prev / 2) { wire.rejected++; return 0; }
+      if (wire.have && dt < prev / 2) { wire.good = 0; wire.rejected++; return 0; }
       wire.interval = wire.have ? dt : 0;
       wire.have = 1;
       wire.last = edge;
       *error = wire.error = wire_phase(t_c, edge, prev, p);
-      if (wire_mode == WS_HYBRID) {
-        /* Require three plausible edges before taking phase from P1.05.
-           Each fresh RF schedule cross-checks the capture independently. */
-        if (dt < prev - 12u || dt > prev + 12u || *error < -64 || *error > 64 ||
-            (sy_anchor_new && !wire_agrees(*error, (int32_t)(t_c - sy_anchor) % (int32_t)p, p))) {
-          wire.good = 0;
-          wire.rejected++;
-          if (sy_anchor_new && !wire_agrees(*error, (int32_t)(t_c - sy_anchor) % (int32_t)p, p)) wire_disagree++;
-          return 0;
-        }
-        if (wire.good < 3) wire.good++;
-        if (wire.good < 3) return 0;
-      } else if (*error < -8 || *error > 8) wire.good = 0;
-      else if (wire.good < 3) wire.good++;
+      const int mismatch = sy_anchor_new &&
+          !wire_agrees(*error, (int32_t)(t_c - sy_anchor) % (int32_t)p, p);
+      if (wire.interval < prev - 12u || wire.interval > prev + 12u || *error < -64 || *error > 64 || mismatch) {
+        wire.good = 0;
+        wire.rejected++;
+        if (mismatch) wire_disagree++;
+        return 0;
+      }
+      if (wire.good < 3) wire.good++;
+      if (wire.good < 3) return 0;
       wire_used++;
       return 1;
     }
   }
   if (wire.have) wire_coast++;
-  if (wire_mode == WS_HYBRID) wire.good = 0;
+  wire.good = 0;
   return 0;
 }
 
-static void wire_cycle(int sync, int sat)
+static void wire_cycle(void)
 {
-  if (!wire_mode || wire_mode == WS_RF1 || (wire_timed() && wire_id != 1)) return;
-  wire_plan = sync ? sy_period() : period_us;
-  uint32_t next = t_c + period_us;
-  if (wire_driving()) {
-    const uint32_t target = t_c + (wire_timed() ? WS_DELAY_US : 0u);
-    __disable_irq();
-    NRF_PPI->CHENCLR = 1u << 4;
-    /* The next plan may be prepared before this boundary fires.
-       Arm the current start, never overwrite a pending next start. */
-    if ((int32_t)(target - us_now()) >= 10) {
-      NRF_TIMER3->EVENTS_COMPARE[3] = 0;
-      NRF_TIMER3->CC[3] = target;
-      NRF_PPI->CHENSET = 1u << 4;
-      wire.samples++;  /* compares armed, not proof of physical edges */
-    } else wire.rejected++;
-    __enable_irq();
-    return;
-  }
-  wire_expire(&wire, us_now(), wire_plan);
-  if (!NRF_GPIOTE->EVENTS_IN[0]) return;
-  NRF_GPIOTE->EVENTS_IN[0] = 0;
-  uint32_t edge = NRF_TIMER3->CC[3];
-  if (us_now() - edge > 2 * wire_plan) return;
-  /* RF still owns leader election, beacon turns, slot and relay budgets.
-     Never feed a follower's timing back into the RF leader. */
-  int track = wire_mode == WS_TRACK && sync && sy_mode == SY_FOLLOW &&
-              !sy_anchor_new && period_us == wire_plan;
-  int32_t trim = wire_sample(&wire, edge, next, wire_plan, track);
-  if (!trim || (int32_t)period_us + trim > (int32_t)PERIOD_MAX_US) return;
-  period_us = cycle_len = (uint32_t)((int32_t)period_us + trim);
-  if (sat) sat_len = period_us;
-  wire.trims++;
+  if (!wire_mode || wire_id != 1) return;
+  wire_plan = sy_period();
+  const uint32_t target = t_c + WS_DELAY_US;
+  __disable_irq();
+  NRF_PPI->CHENCLR = 1u << 4;
+  if ((int32_t)(target - us_now()) >= 10) {
+    NRF_TIMER3->EVENTS_COMPARE[3] = 0;
+    NRF_TIMER3->CC[3] = target;
+    NRF_PPI->CHENSET = 1u << 4;
+    wire.samples++;  /* compares armed, not proof of physical edges */
+  } else wire.rejected++;
+  __enable_irq();
 }
 #endif
 
@@ -2689,7 +2656,7 @@ void link_init(void)
   uint32_t h = NRF_FICR->DEVICEID[0] * 2654435761u ^ NRF_FICR->DEVICEID[1];
   net_base = (h & 0x7F7F7F7Fu) | 0x01010101u;               /* per-dongle network address */
   fem_init();
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   wire_id = wire_read_id();
 #endif
   /* PPI, see the top of the file. The compare start and the one-shot turnaround stay off until an exchange
@@ -2720,7 +2687,7 @@ void link_init(void)
   NVIC_ClearPendingIRQ(RADIO_IRQn); NVIC_EnableIRQ(RADIO_IRQn);   /* a main never sets INTEN: no interrupts */
   NRF_PPI->CHENSET = 1u << PPI_ADDR | 1u << PPI_TXRDY | 1u << PPI_ENDCNT;
   pairs_load(); sat_on = pairs.r.sat_mask;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   if (!pairs.r.role && plist.ws_check == (WS_MAGIC ^ plist.ws_master ^ plist.ws_backup ^ wire_id) &&
       wire_group_ok(wire_id, net_base, plist.ws_master, plist.ws_backup))
     wire_set(WS_HYBRID, plist.ws_master, plist.ws_backup);
@@ -2913,7 +2880,7 @@ void link_poll(void)
   au_tick();
   if (!link_on) { radio_off(); sv_started = 0; return; }
   /* role changed (0x3F): restart in it */
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   if (wire_mode == WS_HYBRID && wire_id != 1 && !wire_standby && !sy_off &&
       ms_ticks - wire_seen >= WS_FAIL_MS) {
     wire_standby = wire_replan = 1;
@@ -2979,7 +2946,7 @@ void link_poll(void)
   /* Find other mains, or reacquire the leader when the scheduled listens have gone quiet. */
   if (sy_discover_due(n)) {
     sy_disc_ms = ms_ticks;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
     if (wire_standby)
       sy_listen(us_now() + SYNC_LISTEN_US * 2u, 1, 0);
     else
@@ -3090,39 +3057,38 @@ void link_poll(void)
        start that missed its beacons until it counted as lost and was found again seconds later. */
     if (sync) { sy_behind++; if (sy_mode == SY_FOLLOW) sy_anchor_new = 1; }
   }
-#if BOARD_NEKO_SYNC
-  int use_edge = 0, coast = 0;
+#if BOARD_SW3
+  int use_edge = 0;
   int32_t edge_error = 0;
-  if (sync && sy_mode == SY_FOLLOW && wire_timed() && !wire_standby) {
+  if (sync && sy_mode == SY_FOLLOW && wire_mode && !wire_standby) {
     use_edge = wire_phase_sample(&edge_error);
-    coast = !use_edge && wire.have && wire_mode == WS_FULL;
-    if (!use_edge && !coast && sy_anchor_new) wire_rf++;
+    if (!use_edge && sy_anchor_new) wire_rf++;
   }
 #else
-  enum { use_edge = 0, coast = 0, edge_error = 0 };
+  enum { use_edge = 0, edge_error = 0 };
 #endif
   if (sync && sy_mode == SY_FOLLOW && (sy_anchor_new || use_edge)) {
     /* The leader's cycle starts at sy_anchor + j x P: this cycle is made longer (or, by a little, shorter) so
        the next one starts with one of them. Never longer than a POLL can say: the rest the cycle after. */
     const int32_t P = (int32_t)period_us;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
     const int beacon = sy_anchor_new;
 #else
     enum { beacon = 1 };
 #endif
-    int32_t m = use_edge ? edge_error : coast ? 0 : (int32_t)(t_c - sy_anchor) % P;
+    int32_t m = use_edge ? edge_error : (int32_t)(t_c - sy_anchor) % P;
     if (m < -P / 2) m += P;
     if (m >= P / 2) m -= P;
     /* small ones halved: one late beacon (USB at the leader) moved every cycle after it */
     int32_t corr = m > 150 ? P - m : m < -150 ? -m : -m / 2;
-#if BOARD_NEKO_SYNC
-    if (use_edge && wire_mode == WS_HYBRID) {
+#if BOARD_SW3
+    if (use_edge) {
       /* Only qualified captures get here (|m| <= 64). No change to RF
          anchors, phase acquisition, schedule labels or master failover. */
-      corr = wire_hybrid_trim(m, wire_band);
+      corr = wire_hybrid_trim(m);
       wire_abs_error += (uint32_t)(m < 0 ? -m : m);
       if (m && !corr) wire_held++;
-    } else if (use_edge && (m == 1 || m == -1)) corr = -m;
+    }
 #endif
     sy_anchor_new = 0;
     if ((uint32_t)((int32_t)period_us + corr) > PERIOD_MAX_US) { corr = (int32_t)(PERIOD_MAX_US - period_us); sy_anchor_new = 1; }
@@ -3130,20 +3096,19 @@ void link_poll(void)
     if (sat) sat_len = period_us;                           /* (the NEEDs announce the corrected start) */
     /* the leader's cycle at sy_anchor is number 1 (after its beacon's): this one's number from the next's */
     const int32_t j = ((int32_t)(t_c + period_us - sy_anchor) + P / 2) / P;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
     if (use_edge && corr) {
       wire.trims++;
-      if (wire_mode == WS_HYBRID) wire_abs_trim += (uint32_t)(corr < 0 ? -corr : corr);
+      wire_abs_trim += (uint32_t)(corr < 0 ? -corr : corr);
     }
 #endif
     // JOIN labels the turn in the eight-cycle schedule. When wired,
     // its timestamp never contributes to the phase correction.
-    if (!beacon && use_edge && m > 150) sy_cnt = (sy_cnt + 1u) % SYNC_EVERY;
     if (beacon && !sy_anchor_new) sy_cnt = (uint8_t)(((j % (int32_t)SYNC_EVERY) + (int32_t)SYNC_EVERY) % (int32_t)SYNC_EVERY);
     sy_err = m; if (beacon) sy_hits++;
   }
-#if BOARD_NEKO_SYNC
-  wire_cycle(sync, sat);
+#if BOARD_SW3
+  if (sync && sy_mode == SY_LEAD) wire_cycle();
 #endif
   int sy_rx = SY_RX_NONE;
   if (sync) {
@@ -3440,15 +3405,13 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
     rc_sid = in[2]; rc_len = in[3]; memcpy(rc_buf, in + 4, rc_len); rc_seq++; rr_len = 0; rc_state = 1;
     d[0] = rc_state; d[1] = rc_seq;
     return 1;
-#if BOARD_NEKO_SYNC
+#if BOARD_SW3
   case 0x45:  /* SW3. Read 0xff, writes require marker and expected strap ID. */
-    /* Follower diagnostics and RAM-only A/B control, cleared on mode change.
-       [fe][53][strap][ff read / 0 original / 1..3 tolerance in us]. */
+    /* Read-only follower timing counters. */
     if (in[2] == 0xfe) {
-      if (in[3] != 0x53 || in[4] != wire_id || wire_mode != WS_HYBRID || wire_id == 1 ||
-          (in[5] != 0xff && in[5] > 3)) { *st = ST_BAD_ARG; return 1; }
-      if (in[5] != 0xff) wire_band = in[5];
-      d[0] = 0x53; d[1] = 4; d[2] = wire_id; d[3] = wire_band;
+      if (in[3] != 0x53 || in[4] != wire_id || wire_mode != WS_HYBRID ||
+          wire_id == 1 || in[5] != 0xff) { *st = ST_BAD_ARG; return 1; }
+      d[0] = 0x53; d[1] = 4; d[2] = wire_id; d[3] = WS_BAND_US;
       put32(d + 4, wire_held); put32(d + 8, wire_abs_error); put32(d + 12, wire_abs_trim);
       put32(d + 16, wire_used); put32(d + 20, wire.trims);
       return 1;
@@ -3459,18 +3422,13 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
         return 1;
       }
       uint32_t root = 0, backup = 0;
-      if (in[2] == WS_FULL || in[2] == WS_RF1 || in[2] == WS_HYBRID) {
-        memcpy(&root, in + 5, 4);
-        if (!wire_source_ok(wire_id, net_base, root) || pairs.r.role || sy_off || !link_on) {
-          *st = ST_BAD_ARG;
-          return 1;
-        }
-      }
       if (in[2] == WS_HYBRID) {
+        if (pairs.r.role || sy_off || !link_on) { *st = ST_BAD_ARG; return 1; }
+        memcpy(&root, in + 5, 4);
         memcpy(&backup, in + 9, 4);
         if (!wire_group_ok(wire_id, net_base, root, backup)) { *st = ST_BAD_ARG; return 1; }
       }
-      if ((in[2] == WS_HYBRID || in[2] == WS_OFF) && in[13] == WS_SAVE) {
+      if (in[13] == WS_SAVE) {
         uint32_t check = root ? WS_MAGIC ^ root ^ backup ^ wire_id : 0;
         if (plist.ws_check != check || plist.ws_master != root || plist.ws_backup != backup) {
           plist.ws_master = root; plist.ws_backup = backup; plist.ws_check = check;
@@ -3511,6 +3469,14 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
     for (int i = 0; i < SYNC_PEERS; i++) live += sy_peer[i].base && ms_ticks - sy_peer[i].ms <= SYNC_PEER_MS;
     d[20] = (uint8_t)live;
     put32(d + 21, sy_win); put32(d + 25, sy_win_ok); put32(d + 29, sy_behind); d[33] = sy_r8;
+#if BOARD_SW3
+    /* Versioned SW3 extension to the existing sync poll. Only the separate
+       SW3 build advertises it. The primary stays the same during failover. */
+    memcpy(d + 34, "SW3\1", 4);
+    d[38] = wire_id;
+    put32(d + 39, wire_master);
+    put32(d + 43, net_base);
+#endif
     return 1;
   }
   /* repeater mode: [0 disable / 1 enable / 0xFF read] -> [enabled]. Disabled: never a repeater, on its own or

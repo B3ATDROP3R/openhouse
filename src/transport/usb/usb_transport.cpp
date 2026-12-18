@@ -793,7 +793,26 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     }
   }
   const DoormanChannelPolicy& policy = homePlanner_.Policy();
-  // Outside the split, still respect manual restrictions on the first join.
+  // Only a complete, standalone SW3 may reserve idle slots or hold a split.
+  // In a mixed setup every dongle goes through the upstream connected-device plan.
+  uint32_t primary = 0;
+  unsigned ids = 0;
+  for (const auto& d : dongles) {
+    if (!d->IsOpen()) continue;
+    const int id = d->Sw3Id();
+    if (!d->Sw3Master() || (primary && primary != d->Sw3Master()) ||
+        (id != 1 && id != 3 && id != 4) || (ids & (1u << id)) || d->Repeater().role == 1) {
+      ids = 0;
+      break;
+    }
+    primary = d->Sw3Master();
+    ids |= 1u << id;
+  }
+  const bool sw3 = ids == ((1u << 1) | (1u << 3) | (1u << 4));
+  bool hold = sw3 && policy.stableMultiReceiver;
+  // An idle dongle (no devices connected) sends nothing but join beacons (outside every home),
+  // so it doesn't claim a slice of the multi-dongle split; it still obeys its own user policy so
+  // configured blacklists/whitelists take effect immediately when the first device joins.
   auto idleHomeFor = [&](const std::string& serial) -> uint16_t {
     const auto it = policy.dongles.find(serial);
     if (it != policy.dongles.end()) {
@@ -808,15 +827,12 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     return DoormanPopcount(g) >= homePlanner_.MinHome() ? g : uint16_t(0xFFFF);
   };
   std::vector<DoormanDongle*> open;   // in serial order (doorman_ is kept sorted): the same split every time
-  std::vector<std::string> serials, fixed;
-  bool hold = false;
+  std::vector<std::string> serials;
   for (const auto& d : dongles) {
     if (!d->IsOpen()) continue;
     if (d->Repeater().role != 1) d->SetHopTuning(policy.tuning);
-    const auto use = d->ChannelUse(now, policy.stableMultiReceiver);
-    if (use == HomeUse::Grace) hold = true;
-    if (use == HomeUse::Fixed) fixed.push_back(d->Serial());
-    if (use == HomeUse::Idle) {
+    const bool idle = sw3 ? !policy.stableMultiReceiver && !d->Sw3Active(now, hold) : d->Connected().empty();
+    if (idle) {
       d->SetHome(idleHomeFor(d->Serial()));
       d->WatchChannels(false);
       continue;
@@ -830,7 +846,7 @@ void UsbTransport::PlanDoormanHomes(const std::vector<std::shared_ptr<DoormanDon
     DoormanDongle::ChannelReport report;
     if (d->TakeChannels(&report)) homePlanner_.Observe(d->Serial(), report.mask, report.loss, now);
   }
-  const std::vector<uint16_t> homes = homePlanner_.Homes(serials, now, fixed, hold);
+  const std::vector<uint16_t> homes = homePlanner_.Homes(serials, now, hold);
   if (!homePlanner_.Change().empty()) Log(LogLevel::Info, "Doorman channels: %s\n", homePlanner_.Change().c_str());
   for (size_t i = 0; i < open.size(); ++i) open[i]->SetHome(homes[i]);
   if (int(open.size()) != homesPlannedFor_) {

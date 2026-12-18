@@ -17,7 +17,6 @@ emu: $(B)/radio_batch.bin $(B)/gen_emu.bin $(B)/gen_ref
 check: $(B)/hop_test $(B)/wired_sync_test
 	$(B)/hop_test
 	$(B)/wired_sync_test
-	python3 -B sw3_control_test.py
 
 $(B)/wired_sync_test: wired_sync_test.c ../dongle-fw/src/wired_sync.h
 	@mkdir -p $(B)

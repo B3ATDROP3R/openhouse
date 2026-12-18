@@ -184,15 +184,9 @@ If you don't want a dongle to ever become a repeater (for example two PCs in the
 
 - **Channels**: loss per channel. The dongle skips bad channels for a while (shown grey), the blue ones are in use. You can block channels yourself, scan the 2.4 GHz band from the dongle and tune when the dongle drops a channel
 
-The driver assigns channels as soon as a radio has an active slot, even while it reads the tracker's configuration.
-After the last slot goes idle, the driver holds its channel group for 12 seconds so a brief disconnect doesn't reshuffle the other radios.
-Unplugging the dongle releases its group immediately.
-
-For an SW3, enable **Keep channel groups fixed on synced Multi Receivers** under **Channels → Several dongles side by side**
-(`doormanChannels.stableMultiReceiver` in settings.json, off by default). Each open board 24 radio reserves a group even when
-its tracker is off. Manually configured repeaters are excluded. With three radios and default channel rules the groups are
-5, 5 and 6 channels. A change in receiver membership or channel policy can still replan the groups. Each radio can skip noisy
-channels inside its group. Reserving idle groups leaves fewer channels for the active trackers. This setting is independent of wired sync.
+On a [Tundra SW3 with hybrid sync](../doorman/SW3-wired-sync.md), **Keep SW3 channel groups fixed**
+reserves a group for each radio even when its trackers are off. This option applies only when the three
+SW3 radios are the only Doorman dongles connected.
 
 <img src="../images/dongle-manager-channels.png" alt="The dongle manager's channels" width="720">
 

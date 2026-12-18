@@ -4,7 +4,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { WS_OFF, WS_MONITOR, WS_DRIVE, WS_TRACK, WS_FULL, WS_RF1, WS_HYBRID };
+enum { WS_OFF = 0, WS_HYBRID = 6 };
 typedef struct {
   uint32_t last, interval, samples, rejected, trims;
   int32_t error;
@@ -13,10 +13,7 @@ typedef struct {
 
 static inline int wire_allowed(unsigned id, unsigned mode)
 {
-  if (mode == WS_OFF) return 1;
-  if (mode == WS_FULL || mode == WS_RF1 || mode == WS_HYBRID) return id == 1 || id == 3 || id == 4;
-  if (mode == WS_DRIVE) return id == 1;
-  return (mode == WS_MONITOR || mode == WS_TRACK) && (id == 3 || id == 4);
+  return (mode == WS_OFF || mode == WS_HYBRID) && (id == 1 || id == 3 || id == 4);
 }
 
 static inline void wire_expire(wire_state *s, uint32_t now, uint32_t period)
@@ -26,31 +23,6 @@ static inline void wire_expire(wire_state *s, uint32_t now, uint32_t period)
     s->interval = 0;
     s->error = 0;
   }
-}
-
-/* Compare the planned next boundary (including any beacon adjustment)
-   with the nearest grid point. Only trim an already compatible RF grid. */
-static inline int32_t wire_sample(wire_state *s, uint32_t edge, uint32_t next,
-                                  uint32_t period, int track)
-{
-  s->samples++;
-  uint32_t dt = edge - s->last;
-  s->last = edge;
-  if (!s->have) { s->have = 1; return 0; }
-  s->interval = dt;
-  int32_t p = (int32_t)period;
-  int32_t error = (int32_t)(next - edge) % p;
-  if (error > p / 2) error -= p;
-  if (error < -p / 2) error += p;
-  s->error = error;
-  if (dt < period - 8 || dt > period + 8 || error < -64 || error > 64) {
-    s->good = 0;
-    s->rejected++;
-    return 0;
-  }
-  if (s->good < 3) s->good++;
-  if (!track || s->good < 3) return 0;
-  return error > 8 ? -4 : error < -8 ? 4 : -error / 2;
 }
 
 /* A known offset lets even a late planning pass arm the compare. It is
@@ -92,11 +64,10 @@ static inline int wire_agrees(int32_t phase, int32_t rf, uint32_t period)
 
 /* Hybrid only. A 1 MHz capture can alternate between adjacent ticks.
    Keep the clock running unchanged inside the band. Outside it, move
-   halfway back (round towards centre). Zero replays the old controller. */
+   halfway back (round towards centre). */
 #define WS_BAND_US 2u
-static inline int32_t wire_hybrid_trim(int32_t error, unsigned band)
+static inline int32_t wire_hybrid_trim(int32_t error)
 {
-  if (!band) return error == 1 || error == -1 ? -error : -error / 2;
-  if (error >= -(int32_t)band && error <= (int32_t)band) return 0;
+  if (error >= -(int32_t)WS_BAND_US && error <= (int32_t)WS_BAND_US) return 0;
   return (error < 0 ? 1 - error : -1 - error) / 2;
 }
